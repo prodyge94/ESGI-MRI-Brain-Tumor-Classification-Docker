@@ -1,4 +1,5 @@
 import time
+from app.worker import run_worker
 
 
 def main() -> None:
@@ -10,4 +11,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_worker()

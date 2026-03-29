@@ -49,8 +49,11 @@ services:
       context: ../..
       dockerfile: services/orchestrator_api/Dockerfile
     container_name: mri-orchestrator-api
+    env_file:
+      - ../env/api.env
     ports:
       - "8000:8000"
+   
     depends_on:
       postgres:
         condition: service_healthy 
@@ -63,6 +66,8 @@ services:
       context: ../..
       dockerfile: services/data_pipeline/Dockerfile
     container_name: mri-data-pipeline
+    env_file:
+      - ../env/pipeline.env
     depends_on:
       postgres:
         condition: service_healthy
@@ -75,6 +80,8 @@ services:
       context: ../..
       dockerfile: services/model_training/Dockerfile
     container_name: mri-model-training
+    env_file:
+      - ../env/pipeline.env
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,6 +95,8 @@ services:
       context: ../.. 
       dockerfile: services/streamlit_ui/Dockerfile
     container_name: mri-streamlit-ui 
+    env_file:
+      - ../env/app.env
     ports:
       - "8501:8501"
     environment:

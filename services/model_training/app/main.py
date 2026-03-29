@@ -1,13 +1,5 @@
-import time
-
-
-def main() -> None:
-    print("model-training worker ready", flush=True)
-
-    while True:
-        print("model-training heartbeat", flush=True)
-        time.sleep(30)
+from app.worker import run_worker
 
 
 if __name__ == "__main__":
-    main()
+    run_worker()
