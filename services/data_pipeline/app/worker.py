@@ -12,6 +12,9 @@ from app.config import (
     SIMULATED_JOB_DURATION_SECONDS,
 )
 
+from spark_jobs.preprocess_job import load_settings, run_preprocess
+from spark_jobs.spark_df_utils import build_spark_session
+
 
 PIPELINE_JOB_TYPES = (
     "preprocess",
@@ -98,6 +101,22 @@ def mark_job_failed(job_id: str) -> None:
         conn.commit()
 
 
+
+def run_real_preprocess_job() -> None:
+    settings = load_settings("conf/spark_preprocess.yaml")
+    spark = build_spark_session(settings["app_name"], settings["master"])
+
+    try:
+        result = run_preprocess(spark, settings)
+        print(
+            f"data-pipeline preprocess completed with {result['rows_written']} rows",
+            flush=True,
+        )
+    finally:
+        spark.stop()
+
+
+
 def run_worker() -> None:
     print("data-pipeline worker ready", flush=True)
 
@@ -116,9 +135,15 @@ def run_worker() -> None:
 
         try:
             print(f"data-pipeline processing {job_type} job {job_id}", flush=True)
-            time.sleep(SIMULATED_JOB_DURATION_SECONDS)
+
+            if job_type == "preprocess":
+                run_real_preprocess_job()
+            else:
+                time.sleep(SIMULATED_JOB_DURATION_SECONDS)
+
             mark_job_done(job_id)
             print(f"data-pipeline completed {job_type} job {job_id}", flush=True)
+
         except Exception:
             mark_job_failed(job_id)
             print(f"data-pipeline failed {job_type} job {job_id}", flush=True)

@@ -4,14 +4,14 @@ services:
     image: postgres:17
     container_name: mri-postgres 
     env_file:
-      - ../env/postgres.env
+      - infra/env/postgres.env
     ports:
       - "5489:5432"
     volumes:
       - mri_postgres_data:/var/lib/postgresql/data
-      - ./postgres/init:/docker-entrypoint-initdb.d
+      - ./infra/docker/postgres/init:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mri_app -d mri_orchestration_db "]
+      test: ["CMD-SHELL", "pg_isready -U mri_app -d mri_orchestration_db"]
       interval: 10s
       timeout: 5s 
       retries: 5
@@ -39,18 +39,18 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     volumes:
-      - ./minio/init/create-buckets.sh:/create-buckets.sh:ro
+      - ./infra/docker/minio/init/create-buckets.sh:/create-buckets.sh:ro
     entrypoint: ["/bin/sh", "/create-buckets.sh"]
     restart: "no"
 
 
   orchestrator-api:
     build:
-      context: ../..
+      context: .
       dockerfile: services/orchestrator_api/Dockerfile
     container_name: mri-orchestrator-api
     env_file:
-      - ../env/api.env
+      - infra/env/api.env
     ports:
       - "8000:8000"
    
@@ -63,11 +63,13 @@ services:
 
   data-pipeline:
     build:
-      context: ../..
+      context: .
       dockerfile: services/data_pipeline/Dockerfile
     container_name: mri-data-pipeline
     env_file:
-      - ../env/pipeline.env
+      - infra/env/pipeline.env
+    volumes:
+      - ./data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,11 +79,11 @@ services:
 
   model-training:
     build:
-      context: ../..
+      context: .
       dockerfile: services/model_training/Dockerfile
     container_name: mri-model-training
     env_file:
-      - ../env/pipeline.env
+      - infra/env/training.env
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,15 +94,13 @@ services:
 
   streamlit-ui:
     build:
-      context: ../.. 
+      context: . 
       dockerfile: services/streamlit_ui/Dockerfile
     container_name: mri-streamlit-ui 
     env_file:
-      - ../env/app.env
+      - infra/env/app.env
     ports:
       - "8501:8501"
-    environment:
-       ORCHESTRATOR_API_URL: http://orchestrator-api:8000
     depends_on:
       orchestrator-api:
         condition: service_started
