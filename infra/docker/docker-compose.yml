@@ -1,0 +1,105 @@
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: mri-postgres 
+    env_file:
+      - ../env/postgres.env
+    ports:
+      - "5489:5432"
+    volumes:
+      - mri_postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mri_app -d mri_orchestration_db "]
+      interval: 10s
+      timeout: 5s 
+      retries: 5
+
+  minio:
+    image: minio/minio:latest 
+    container_name: mri-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - mri_minio_data:/data
+
+  minio-init:
+    image: minio/mc:latest 
+    container_name: mri-minio-init
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - ./minio/init/create-buckets.sh:/create-buckets.sh:ro
+    entrypoint: ["/bin/sh", "/create-buckets.sh"]
+    restart: "no"
+
+
+  orchestrator-api:
+    build:
+      context: ../..
+      dockerfile: services/orchestrator_api/Dockerfile
+    container_name: mri-orchestrator-api
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy 
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped 
+
+  data-pipeline:
+    build:
+      context: ../..
+      dockerfile: services/data_pipeline/Dockerfile
+    container_name: mri-data-pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped 
+
+  model-training:
+    build:
+      context: ../..
+      dockerfile: services/model_training/Dockerfile
+    container_name: mri-model-training
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+
+  streamlit-ui:
+    build:
+      context: ../.. 
+      dockerfile: services/streamlit_ui/Dockerfile
+    container_name: mri-streamlit-ui 
+    ports:
+      - "8501:8501"
+    environment:
+       ORCHESTRATOR_API_URL: http://orchestrator-api:8000
+    depends_on:
+      orchestrator-api:
+        condition: service_started
+    restart: unless-stopped
+
+
+volumes:
+  mri_postgres_data:
+  mri_minio_data:
+      
+    
