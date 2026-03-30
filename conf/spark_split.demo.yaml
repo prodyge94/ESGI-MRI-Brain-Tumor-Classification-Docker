@@ -1,0 +1,19 @@
+input_manifest_path: data/demo/manifest_silver.parquet
+
+output_splits_path: data/demo/splits
+output_manifest_path: null
+current_output_manifest_path: data/demo/splits/current/training_manifest.parquet
+split_versions_registry_path: data/demo/split_versions.parquet
+
+app_name: mri-split-demo
+master: local[4]
+
+seed: 42
+split_id: null
+split_ratios: [0.7, 0.15, 0.15]
+
+partitions: 1
+shuffle_partitions: 1
+
+partition_by:
+  - split

@@ -3,10 +3,10 @@ from app.worker import run_worker
 
 
 def main() -> None:
-    print("data-pipeline worker ready", flush=True)
+    print("ml-preprocessing worker ready", flush=True)
 
     while True:
-        print("data-pipeline heartbeat", flush=True)
+        print("ml-preprocessing heartbeat", flush=True)
         time.sleep(30)
 
 

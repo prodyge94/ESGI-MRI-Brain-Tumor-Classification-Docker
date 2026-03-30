@@ -1,5 +1,6 @@
 
 data/raw/*
+data/demo/
 !data/raw/.gitkeep
 
 # Generated data artifacts (large / reproducible)

@@ -1,0 +1,16 @@
+input_path: data/raw
+output_manifest_path: data/demo/manifest_bronze.parquet
+app_name: mri-manifest-preprocess-demo
+master: local[1]
+
+partitions: 1
+shuffle_partitions: 1
+
+partition_by:
+  - pathology
+  - modality
+
+sort_within_partitions: true
+
+sample_per_group: 1
+sample_seed: 42

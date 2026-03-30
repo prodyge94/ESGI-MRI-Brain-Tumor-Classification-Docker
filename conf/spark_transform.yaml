@@ -4,7 +4,7 @@ output_manifest_path: data/processed/manifest_silver.parquet
 versions_registry_path: data/processed/transform_versions.parquet
 
 app_name: mri-transform
-master: null
+master: local[1]
 
 # resize config
 target_size: [224, 224]
@@ -24,8 +24,8 @@ debug_export_per_class: null
 debug_export_seed: 42
 
 # spark tuning
-partitions: 8
-shuffle_partitions: 8
+partitions: 1
+shuffle_partitions: 1
 
 # output manifest partitioning
 partition_by:

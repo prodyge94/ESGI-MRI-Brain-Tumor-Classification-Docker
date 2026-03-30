@@ -13,6 +13,10 @@ from app.config import (
 )
 
 from spark_jobs.preprocess_job import load_settings, run_preprocess
+from spark_jobs.split_job import load_settings as load_split_settings
+from spark_jobs.split_job import run_split
+from spark_jobs.transform_job import load_settings as load_transform_settings
+from spark_jobs.transform_job import run_transform
 from spark_jobs.spark_df_utils import build_spark_session
 
 
@@ -102,14 +106,48 @@ def mark_job_failed(job_id: str) -> None:
 
 
 
-def run_real_preprocess_job() -> None:
-    settings = load_settings("conf/spark_preprocess.yaml")
+def run_preprocess_job() -> None:
+    settings = load_settings("conf/spark_preprocess.demo.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
     try:
         result = run_preprocess(spark, settings)
         print(
-            f"data-pipeline preprocess completed with {result['rows_written']} rows",
+            f"ml-preprocessing preprocess completed with {result['rows_written']} rows",
+            flush=True,
+        )
+    finally:
+        spark.stop()
+
+
+def run_transform_job() -> None:
+    settings = load_transform_settings("conf/spark_transform.demo.yaml")
+    spark = build_spark_session(settings["app_name"], settings["master"])
+
+    try:
+        result = run_transform(spark, settings)
+        print(
+            f"ml-preprocessing transform completed with {result['rows_written']} rows",
+            flush=True,
+        )
+    finally:
+        spark.stop()
+
+
+def run_split_job() -> None:
+    settings = load_split_settings("conf/spark_split.demo.yaml")
+    spark = build_spark_session(settings["app_name"], settings["master"])
+
+    try:
+        result = run_split(spark, settings)
+        print(
+            (
+                "ml-preprocessing split completed with "
+                f"{result['rows_total']} rows "
+                f"(train={result['rows_train']}, "
+                f"val={result['rows_val']}, "
+                f"test={result['rows_test']})"
+            ),
             flush=True,
         )
     finally:
@@ -118,32 +156,36 @@ def run_real_preprocess_job() -> None:
 
 
 def run_worker() -> None:
-    print("data-pipeline worker ready", flush=True)
+    print("ml-preprocessing worker ready", flush=True)
 
     while True:
         job = claim_next_pipeline_job()
 
         if job is None:
-            print("data-pipeline idle: no pipeline unit job found", flush=True)
+            print("ml-preprocessing idle: no pipeline unit job found", flush=True)
             time.sleep(POLL_INTERVAL_SECONDS)
             continue
 
         job_id = job["job_id"]
         job_type = job["job_type"]
 
-        print(f"data-pipeline claimed {job_type} job {job_id}", flush=True)
+        print(f"ml-preprocessing claimed {job_type} job {job_id}", flush=True)
 
         try:
-            print(f"data-pipeline processing {job_type} job {job_id}", flush=True)
+            print(f"ml-preprocessing processing {job_type} job {job_id}", flush=True)
 
             if job_type == "preprocess":
-                run_real_preprocess_job()
+                run_preprocess_job()
+            elif job_type == "transform":
+                run_transform_job()
+            elif job_type == "split":
+                run_split_job()
             else:
                 time.sleep(SIMULATED_JOB_DURATION_SECONDS)
 
             mark_job_done(job_id)
-            print(f"data-pipeline completed {job_type} job {job_id}", flush=True)
+            print(f"ml-preprocessing completed {job_type} job {job_id}", flush=True)
 
         except Exception:
             mark_job_failed(job_id)
-            print(f"data-pipeline failed {job_type} job {job_id}", flush=True)
+            print(f"ml-preprocessing failed {job_type} job {job_id}", flush=True)

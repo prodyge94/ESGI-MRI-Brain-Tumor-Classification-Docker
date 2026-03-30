@@ -61,15 +61,16 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped 
 
-  data-pipeline:
+  ml-preprocessing:
     build:
       context: .
-      dockerfile: services/data_pipeline/Dockerfile
-    container_name: mri-data-pipeline
+      dockerfile: services/ml_preprocessing/Dockerfile
+    container_name: mri-ml-preprocessing
     env_file:
-      - infra/env/pipeline.env
+      - infra/env/preprocessing.env
     volumes:
       - ./data:/app/data
+      - ./conf:/app/conf
     depends_on:
       postgres:
         condition: service_healthy

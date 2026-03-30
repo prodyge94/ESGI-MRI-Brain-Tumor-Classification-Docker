@@ -6,7 +6,7 @@ import argparse
 import json
 from typing import Any, cast
 
-from pyspark.sql import DataFrame, SparkSession, functions as F, types as T
+from pyspark.sql import DataFrame, SparkSession, Window, functions as F, types as T
 
 from spark_jobs.config_utils import (
     as_bool,
@@ -45,6 +45,12 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         "output_manifest_path": config.get(
             "output_manifest_path", "data/processed/manifest_bronze.parquet"
         ),
+        "sample_per_group": as_positive_int_or_none(
+            config.get("sample_per_group"), "sample_per_group"
+        ),
+        "sample_seed": as_positive_int_or_none(
+            config.get("sample_seed"), "sample_seed"
+        ) or 42,
         "app_name": config.get("app_name", "mri-manifest-preprocess"),
         "master": config.get("master"),
         "partitions": as_positive_int_or_none(config.get("partitions"), "partitions"),
@@ -159,6 +165,24 @@ def _enrich_manifest(df: DataFrame) -> DataFrame:
     )
 
 
+def _sample_manifest_per_group(
+    df: DataFrame,
+    sample_per_group: int | None,
+    seed: int,
+) -> DataFrame:
+    if sample_per_group is None:
+        return df
+
+    sample_window = Window.partitionBy("pathology", "modality").orderBy(F.rand(seed))
+
+    return (
+        df.withColumn("__row_number", F.row_number().over(sample_window))
+        .where(F.col("__row_number") <= F.lit(sample_per_group))
+        .drop("__row_number")
+    )
+
+
+
 def run_preprocess(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
     """Run the preprocess pipeline from normalized or partial settings."""
     resolved_settings = _resolve_settings(settings)
@@ -172,6 +196,12 @@ def run_preprocess(spark: SparkSession, settings: dict[str, Any]) -> dict[str, A
         resolved_settings["input_path"],
     )
     manifest_df = _enrich_manifest(input_df)
+    manifest_df = _sample_manifest_per_group(
+        manifest_df,
+        resolved_settings["sample_per_group"],
+        resolved_settings["sample_seed"],
+    )
+
 
     partition_by = resolved_settings["partition_by"]
     verify_partition_columns(manifest_df, partition_by)

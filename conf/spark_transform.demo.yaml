@@ -1,0 +1,29 @@
+input_manifest_path: data/demo/manifest_bronze.parquet
+output_images_path: data/demo/images_silver
+output_manifest_path: data/demo/manifest_silver.parquet
+versions_registry_path: data/demo/transform_versions.parquet
+
+app_name: mri-transform-demo
+master: local[4]
+
+target_size: [96, 96]
+resize_strategy: keep_aspect_pad
+transform_version: v1_demo
+
+foreground_crop_enabled: true
+foreground_mask_enabled: true
+intensity_normalization_enabled: true
+foreground_threshold: 12
+
+debug_export_enabled: false
+debug_export_path: data/demo/debug/transform_preview
+debug_export_n: 20
+debug_export_per_class: null
+debug_export_seed: 42
+
+partitions: 1
+shuffle_partitions: 1
+
+partition_by:
+  - pathology
+  - modality
