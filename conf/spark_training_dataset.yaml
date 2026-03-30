@@ -1,0 +1,20 @@
+input_manifest_path: data/processed/splits/current/training_manifest.parquet
+
+# If output_path is omitted, output is:
+# data/processed/training_dataset/<export_id>
+output_root_path: data/processed/training_dataset
+output_path: null
+current_output_path: data/processed/training_dataset/current
+training_dataset_registry_path: data/processed/training_dataset_versions.parquet
+
+app_name: mri-training-dataset
+master: null
+
+seed: 42
+export_id: null
+
+partitions: 4
+shuffle_partitions: 4
+
+partition_by:
+  - split

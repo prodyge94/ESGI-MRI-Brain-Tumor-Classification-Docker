@@ -1,4 +1,4 @@
-"""TensorFlow training entrypoint from TFRecord shards."""
+"""TensorFlow training entrypoint from an exported parquet training dataset."""
 
 from __future__ import annotations
 
@@ -8,23 +8,18 @@ import math
 from pathlib import Path
 from typing import Any
 
+import pyarrow.parquet as pq
 import tensorflow as tf
 from spark_jobs.config_utils import (
     as_positive_float,
     as_positive_int,
     as_positive_int_or_none,
     load_config,
+    to_abs_local_path,
 )
-from training.dataset_artifacts import (
-    load_dataset_summary,
-    load_split_files,
-    resolve_dataset_artifact_paths,
-)
-
-
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train a baseline TensorFlow model from TFRecord shards."
+        description="Train a baseline TensorFlow model from an exported training dataset."
     )
     parser.add_argument(
         "--config",
@@ -44,13 +39,21 @@ def _parse_image_size(value: Any) -> tuple[int, int]:
     ):
         raise ValueError("`image_size` must be [height, width] with positive ints.")
     return int(value[0]), int(value[1])
+
+
 def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
     image_height, image_width = _parse_image_size(config.get("image_size", [224, 224]))
     model_output_dir = Path(str(config.get("model_output_dir", "models/baseline_cnn")))
 
     return {
-        "input_tfrecord_path": str(
-            config.get("input_tfrecord_path", "data/processed/training_tfrecord/current")
+        "input_dataset_path": str(
+            config.get(
+                "input_dataset_path",
+                config.get(
+                    "input_tfrecord_path",
+                    "data/processed/training_dataset/current",
+                ),
+            )
         ),
         "seed": as_positive_int(config.get("seed", 42), "seed"),
         "image_height": image_height,
@@ -90,92 +93,115 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
 def load_settings(config_path: str | None = "conf/train.yaml") -> dict[str, Any]:
     return _resolve_settings(load_config(config_path))
 
-def _load_dataset_inputs(
-    input_tfrecord_path: str,
-) -> tuple[Path, dict[str, list[str]], dict[str, Any]]:
-    tfrecord_root, shard_manifest_path, summary_path = resolve_dataset_artifact_paths(
-        input_tfrecord_path
-    )
-    if not tfrecord_root.exists():
-        raise FileNotFoundError(f"TFRecord root path not found: {tfrecord_root}")
 
-    split_files = load_split_files(tfrecord_root, shard_manifest_path)
-    if not split_files["train"]:
-        raise ValueError(
-            "No training TFRecord files found under "
-            f"{tfrecord_root} (manifest-aware lookup)."
+DATASET_SUMMARY_FILENAME = "dataset_summary.json"
+TRAINING_MANIFEST_DIRNAME = "training_manifest.parquet"
+
+
+def _resolve_dataset_artifact_paths(input_dataset_path: str) -> tuple[Path, Path, Path]:
+    root = to_abs_local_path(input_dataset_path)
+    return (
+        root,
+        root / TRAINING_MANIFEST_DIRNAME,
+        root / DATASET_SUMMARY_FILENAME,
+    )
+
+
+def _load_dataset_summary(summary_path: Path) -> dict[str, Any]:
+    if not summary_path.exists():
+        raise FileNotFoundError(f"Required dataset summary not found: {summary_path}")
+    return json.loads(summary_path.read_text(encoding="utf-8"))
+
+
+def _load_split_rows(training_manifest_path: Path, split: str) -> list[dict[str, Any]]:
+    if not training_manifest_path.exists():
+        raise FileNotFoundError(
+            f"Training manifest path not found: {training_manifest_path}"
         )
-    dataset_summary = load_dataset_summary(summary_path)
-    return tfrecord_root, split_files, dataset_summary
 
-
-_FEATURE_SPEC = {
-    "image_bytes": tf.io.FixedLenFeature([], tf.string),
-    "label_idx": tf.io.FixedLenFeature([], tf.int64),
-}
-
-
-def _parse_tfrecord(
-    serialized_record: tf.Tensor, image_height: int, image_width: int
-) -> tuple[tf.Tensor, tf.Tensor]:
-    parsed = tf.io.parse_single_example(serialized_record, _FEATURE_SPEC)
-    image = tf.image.decode_image(
-        parsed["image_bytes"], channels=1, expand_animations=False
+    table = pq.read_table(
+        str(training_manifest_path),
+        columns=["processed_bytes", "label_idx"],
+        filters=[("split", "=", split)],
     )
+    rows = table.to_pylist()
+    return [
+        {
+            "processed_bytes": bytes(row["processed_bytes"]),
+            "label_idx": int(row["label_idx"]),
+        }
+        for row in rows
+        if row.get("processed_bytes") is not None and row.get("label_idx") is not None
+    ]
+
+
+def _load_dataset_inputs(
+    input_dataset_path: str,
+) -> tuple[Path, Path, dict[str, Any]]:
+    dataset_root, training_manifest_path, summary_path = _resolve_dataset_artifact_paths(
+        input_dataset_path
+    )
+    if not dataset_root.exists():
+        raise FileNotFoundError(f"Training dataset root path not found: {dataset_root}")
+
+    dataset_summary = _load_dataset_summary(summary_path)
+    return dataset_root, training_manifest_path, dataset_summary
+
+
+def _parse_image_bytes(
+    image_bytes: tf.Tensor, image_height: int, image_width: int
+) -> tf.Tensor:
+    image = tf.image.decode_png(image_bytes, channels=1)
 
     # Verify shape
     shape = tf.shape(image)
     tf.debugging.assert_equal(
-        shape[0], image_height,  message="Image height mismatch in TFRecord. Image Height does not match target image height defined in train.yaml"
+        shape[0],
+        image_height,
+        message="Image height mismatch in training dataset. Image height does not match target image height defined in train.yaml",
     )
     tf.debugging.assert_equal(
-        shape[1], image_width, message="Image width mismatch in TFRecord. Image width does not match target image width defined in train.yaml"
+        shape[1],
+        image_width,
+        message="Image width mismatch in training dataset. Image width does not match target image width defined in train.yaml",
     )
     tf.debugging.assert_equal(
-        shape[2], 1, message="Image channel mismatch in TFRecord. Image in tfrecord is not grayscale. Expected grayscale. Verify pipeline."
+        shape[2],
+        1,
+        message="Image channel mismatch in training dataset. Image is not grayscale. Expected grayscale. Verify pipeline.",
     )
 
     image = tf.cast(image, tf.float32) / 255.0
     image.set_shape((image_height, image_width, 1))
-    label = tf.cast(parsed["label_idx"], tf.int32)
-    return image, label
+    return image
 
 
-def _build_dataset(
+def _build_dataset_from_rows(
     *,
-    files: list[str],
+    rows: list[dict[str, Any]],
     seed: int,
     image_height: int,
     image_width: int,
     batch_size: int,
     shuffle_buffer: int,
-    shuffle_files: bool,
     shuffle_examples: bool,
     repeat: bool,
 ) -> tf.data.Dataset:
-    file_ds = tf.data.Dataset.from_tensor_slices(files)
-    if shuffle_files:
-        file_ds = file_ds.shuffle(
-            buffer_size=max(1, len(files)),
-            reshuffle_each_iteration=True,
-            seed=seed,
-        )
+    image_bytes_values = [row["processed_bytes"] for row in rows]
+    label_values = [row["label_idx"] for row in rows]
 
-    cycle_length = min(4, max(1, len(files)))
-    dataset = file_ds.interleave(
-        lambda path: tf.data.TFRecordDataset(path),
-        cycle_length=cycle_length,
-        num_parallel_calls=tf.data.AUTOTUNE,
-        deterministic=not shuffle_examples,
-    )
+    dataset = tf.data.Dataset.from_tensor_slices((image_bytes_values, label_values))
     if shuffle_examples:
         dataset = dataset.shuffle(
-            buffer_size=shuffle_buffer,
+            buffer_size=max(1, min(shuffle_buffer, len(label_values))),
             reshuffle_each_iteration=True,
             seed=seed,
         )
     dataset = dataset.map(
-        lambda record: _parse_tfrecord(record, image_height, image_width),
+        lambda image_bytes, label: (
+            _parse_image_bytes(image_bytes, image_height, image_width),
+            tf.cast(label, tf.int32),
+        ),
         num_parallel_calls=tf.data.AUTOTUNE,
     )
     if repeat:
@@ -227,8 +253,8 @@ def _build_model(
 def run_training(settings: dict[str, Any]) -> dict[str, Any]:
     resolved = _resolve_settings(settings)
     tf.keras.utils.set_random_seed(resolved["seed"])
-    tfrecord_root, split_files, dataset_summary = _load_dataset_inputs(
-        resolved["input_tfrecord_path"]
+    dataset_root, training_manifest_path, dataset_summary = _load_dataset_inputs(
+        resolved["input_dataset_path"]
     )
 
     rows_by_split = dataset_summary.get("rows_by_split", {})
@@ -243,7 +269,14 @@ def run_training(settings: dict[str, Any]) -> dict[str, Any]:
     }
 
     if rows_train == 0:
-        raise ValueError("No train records found in TFRecord dataset.")
+        raise ValueError("No train records found in training dataset.")
+
+    train_rows = _load_split_rows(training_manifest_path, "train")
+    val_rows = _load_split_rows(training_manifest_path, "val")
+    test_rows = _load_split_rows(training_manifest_path, "test")
+
+    if not train_rows:
+        raise ValueError("Training manifest contains no train rows.")
 
     if resolved["num_classes"] is None:
         if labels:
@@ -255,28 +288,26 @@ def run_training(settings: dict[str, Any]) -> dict[str, Any]:
     else:
         num_classes = int(resolved["num_classes"])
 
-    train_ds = _build_dataset(
-        files=split_files["train"],
+    train_ds = _build_dataset_from_rows(
+        rows=train_rows,
         seed=resolved["seed"],
         image_height=resolved["image_height"],
         image_width=resolved["image_width"],
         batch_size=resolved["batch_size"],
         shuffle_buffer=resolved["shuffle_buffer"],
-        shuffle_files=True,
         shuffle_examples=True,
         repeat=True,
     )
 
     val_ds: tf.data.Dataset | None = None
-    if split_files["val"]:
-        val_ds = _build_dataset(
-            files=split_files["val"],
+    if val_rows:
+        val_ds = _build_dataset_from_rows(
+            rows=val_rows,
             seed=resolved["seed"],
             image_height=resolved["image_height"],
             image_width=resolved["image_width"],
             batch_size=resolved["batch_size"],
             shuffle_buffer=resolved["shuffle_buffer"],
-            shuffle_files=False,
             shuffle_examples=False,
             repeat=False,
         )
@@ -337,15 +368,14 @@ def run_training(settings: dict[str, Any]) -> dict[str, Any]:
     model.save(resolved["final_model_path"])
 
     test_metrics: dict[str, float] | None = None
-    if split_files["test"]:
-        test_ds = _build_dataset(
-            files=split_files["test"],
+    if test_rows:
+        test_ds = _build_dataset_from_rows(
+            rows=test_rows,
             seed=resolved["seed"],
             image_height=resolved["image_height"],
             image_width=resolved["image_width"],
             batch_size=resolved["batch_size"],
             shuffle_buffer=resolved["shuffle_buffer"],
-            shuffle_files=False,
             shuffle_examples=False,
             repeat=False,
         )
@@ -356,16 +386,16 @@ def run_training(settings: dict[str, Any]) -> dict[str, Any]:
 
     summary = {
         "settings": resolved,
-        "input_tfrecord_path_resolved": str(tfrecord_root),
+        "input_dataset_path_resolved": str(dataset_root),
         "dataset_summary_used": True,
         "rows_total": rows_train + rows_val + rows_test,
         "rows_train": rows_train,
         "rows_val": rows_val,
         "rows_test": rows_test,
         "num_classes_used": num_classes,
-        "train_files_count": len(split_files["train"]),
-        "val_files_count": len(split_files["val"]),
-        "test_files_count": len(split_files["test"]),
+        "train_rows_loaded": len(train_rows),
+        "val_rows_loaded": len(val_rows),
+        "test_rows_loaded": len(test_rows),
         "history": history.history,
         "test_metrics": test_metrics,
         "best_model_path": resolved["best_model_path"],
@@ -385,15 +415,15 @@ def main() -> None:
 
     print("[train] settings:")
     print(json.dumps(result["settings"], indent=2))
-    print(f"[train] input tfrecord path: {result['input_tfrecord_path_resolved']}")
+    print(f"[train] input dataset path: {result['input_dataset_path_resolved']}")
     print(f"[train] rows total: {result['rows_total']}")
     print(f"[train] rows train: {result['rows_train']}")
     print(f"[train] rows val: {result['rows_val']}")
     print(f"[train] rows test: {result['rows_test']}")
     print(f"[train] num_classes used: {result['num_classes_used']}")
-    print(f"[train] train files: {result['train_files_count']}")
-    print(f"[train] val files: {result['val_files_count']}")
-    print(f"[train] test files: {result['test_files_count']}")
+    print(f"[train] train rows loaded: {result['train_rows_loaded']}")
+    print(f"[train] val rows loaded: {result['val_rows_loaded']}")
+    print(f"[train] test rows loaded: {result['test_rows_loaded']}")
     print(f"[train] best model: {result['best_model_path']}")
     print(f"[train] final model: {result['final_model_path']}")
 

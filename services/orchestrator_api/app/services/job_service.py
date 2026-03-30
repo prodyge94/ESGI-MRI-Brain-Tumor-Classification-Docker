@@ -62,11 +62,11 @@ def create_split_job() -> Job:
     return create_job(job)
 
 
-def create_export_tfrecord_dataset_job() -> Job:
+def create_export_training_dataset_job() -> Job:
     job = JobCreate(
-        job_type=JobType.EXPORT_TFRECORD_DATASET,
+        job_type=JobType.EXPORT_TRAINING_DATASET,
         status=JobStatus.PENDING,
-        message="TFRecord dataset export job created successfully",
+        message="Training dataset export job created successfully",
     )
 
     return create_job(job)

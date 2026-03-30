@@ -1,0 +1,18 @@
+input_manifest_path: data/demo/splits/current/training_manifest.parquet
+
+output_root_path: data/demo/training_dataset
+output_path: null
+current_output_path: data/demo/training_dataset/current
+training_dataset_registry_path: data/demo/training_dataset_versions.parquet
+
+app_name: mri-training-dataset-demo
+master: local[2]
+
+seed: 42
+export_id: null
+
+partitions: 1
+shuffle_partitions: 1
+
+partition_by:
+  - split

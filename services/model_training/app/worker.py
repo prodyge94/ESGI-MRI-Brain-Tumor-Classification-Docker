@@ -9,8 +9,8 @@ from app.config import (
     POSTGRES_PASSWORD,
     POSTGRES_PORT,
     POSTGRES_USER,
-    SIMULATED_JOB_DURATION_SECONDS,
 )
+from app.training_runner import run_train_classifier_job
 
 
 def get_connection() -> psycopg.Connection:
@@ -106,7 +106,15 @@ def run_worker() -> None:
 
         try:
             print(f"model-training processing job {job_id}", flush=True)
-            time.sleep(SIMULATED_JOB_DURATION_SECONDS)
+            result = run_train_classifier_job()
+            print(
+                (
+                    "model-training completed training run with "
+                    f"{result['rows_total']} rows "
+                    f"and {result['num_classes_used']} classes"
+                ),
+                flush=True,
+            )
             mark_job_done(job_id)
             print(f"model-training completed job {job_id}", flush=True)
         except Exception:

@@ -17,7 +17,7 @@ class JobType(str, Enum):
     PREPROCESS = "preprocess"
     TRANSFORM = "transform"
     SPLIT = "split"
-    EXPORT_TFRECORD_DATASET = "export_tfrecord_dataset"
+    EXPORT_TRAINING_DATASET = "export_training_dataset"
     TRAIN_CLASSIFIER = "train_classifier"
 
 

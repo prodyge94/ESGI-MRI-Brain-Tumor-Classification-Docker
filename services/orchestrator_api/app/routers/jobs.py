@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from app.db.connection import get_connection
 from app.schemas.jobs import Job
 from app.services.job_service import (
-    create_export_tfrecord_dataset_job,
+    create_export_training_dataset_job,
     create_ml_preprocessing_job,
     create_model_training_job,
     create_preprocess_job,
@@ -48,9 +48,9 @@ def create_split_job_route() -> Job:
     return create_split_job()
 
 
-@router.post("/export-tfrecord-dataset", response_model=Job)
-def create_export_tfrecord_dataset_job_route() -> Job:
-    return create_export_tfrecord_dataset_job()
+@router.post("/export-training-dataset", response_model=Job)
+def create_export_training_dataset_job_route() -> Job:
+    return create_export_training_dataset_job()
 
 
 @router.post("/train-classifier", response_model=Job)

@@ -15,6 +15,10 @@ from app.config import (
 from spark_jobs.preprocess_job import load_settings, run_preprocess
 from spark_jobs.split_job import load_settings as load_split_settings
 from spark_jobs.split_job import run_split
+from spark_jobs.training_dataset_job import (
+    load_settings as load_training_dataset_settings,
+)
+from spark_jobs.training_dataset_job import run_training_dataset_export
 from spark_jobs.transform_job import load_settings as load_transform_settings
 from spark_jobs.transform_job import run_transform
 from spark_jobs.spark_df_utils import build_spark_session
@@ -24,7 +28,7 @@ PIPELINE_JOB_TYPES = (
     "preprocess",
     "transform",
     "split",
-    "export_tfrecord_dataset",
+    "export_training_dataset",
 )
 
 
@@ -154,6 +158,26 @@ def run_split_job() -> None:
         spark.stop()
 
 
+def run_export_training_dataset_job() -> None:
+    settings = load_training_dataset_settings("conf/spark_training_dataset.demo.yaml")
+    spark = build_spark_session(settings["app_name"], settings["master"])
+
+    try:
+        result = run_training_dataset_export(spark, settings)
+        print(
+            (
+                "ml-preprocessing training dataset export completed with "
+                f"{result['rows_total']} rows "
+                f"(train={result['rows_train']}, "
+                f"val={result['rows_val']}, "
+                f"test={result['rows_test']})"
+            ),
+            flush=True,
+        )
+    finally:
+        spark.stop()
+
+
 
 def run_worker() -> None:
     print("ml-preprocessing worker ready", flush=True)
@@ -180,6 +204,8 @@ def run_worker() -> None:
                 run_transform_job()
             elif job_type == "split":
                 run_split_job()
+            elif job_type == "export_training_dataset":
+                run_export_training_dataset_job()
             else:
                 time.sleep(SIMULATED_JOB_DURATION_SECONDS)
 
