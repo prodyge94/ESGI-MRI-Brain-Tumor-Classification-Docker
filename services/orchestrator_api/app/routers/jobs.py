@@ -1,17 +1,17 @@
 from fastapi import APIRouter
 
 from app.db.connection import get_connection
-from app.schemas.jobs import Job
+from app.schemas.jobs import Job, PipelineJobSubmission
 from app.services.job_service import (
     create_export_training_dataset_job,
-    create_ml_preprocessing_job,
-    create_model_training_job,
     create_preprocess_job,
     create_split_job,
     create_test_job,
     create_train_classifier_job,
     create_transform_job,
     list_all_jobs,
+    submit_ml_preprocessing_pipeline,
+    submit_model_training_pipeline,
 )
 
 
@@ -23,14 +23,14 @@ def create_test_job_route() -> Job:
     return create_test_job()
 
 
-@router.post("/ml-preprocessing", response_model=Job)
-def create_ml_preprocessing_job_route() -> Job:
-    return create_ml_preprocessing_job()
+@router.post("/ml-preprocessing", response_model=PipelineJobSubmission)
+def create_ml_preprocessing_job_route() -> PipelineJobSubmission:
+    return submit_ml_preprocessing_pipeline()
 
 
-@router.post("/model-training", response_model=Job)
-def create_model_training_job_route() -> Job:
-    return create_model_training_job()
+@router.post("/model-training", response_model=PipelineJobSubmission)
+def create_model_training_job_route() -> PipelineJobSubmission:
+    return submit_model_training_pipeline()
 
 
 @router.post("/preprocess", response_model=Job)

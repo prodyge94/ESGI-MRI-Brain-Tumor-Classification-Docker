@@ -1,4 +1,5 @@
 import time
+from typing import TypedDict
 
 import psycopg
 
@@ -13,6 +14,13 @@ from app.config import (
 from app.training_runner import run_train_classifier_job
 
 
+class ClaimedTrainingJob(TypedDict):
+    job_id: str
+    job_type: str
+    status: str
+    pipeline_job_id: str | None
+
+
 def get_connection() -> psycopg.Connection:
     return psycopg.connect(
         host=POSTGRES_HOST,
@@ -23,7 +31,7 @@ def get_connection() -> psycopg.Connection:
     )
 
 
-def claim_next_train_classifier_job() -> dict[str, str] | None:
+def claim_next_train_classifier_job() -> ClaimedTrainingJob | None:
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -40,7 +48,7 @@ def claim_next_train_classifier_job() -> dict[str, str] | None:
                 SET status = %s
                 FROM next_job
                 WHERE jobs.id = next_job.id
-                RETURNING jobs.id, jobs.job_type, jobs.status
+                RETURNING jobs.id, jobs.job_type, jobs.status, jobs.payload_json
                 """,
                 ("train_classifier", "pending", "running"),
             )
@@ -51,12 +59,18 @@ def claim_next_train_classifier_job() -> dict[str, str] | None:
     if row is None:
         return None
 
-    job_id, job_type, status = row
+    job_id, job_type, status, payload_json = row
+    pipeline_job_id = None
+    if isinstance(payload_json, dict):
+        raw_pipeline_job_id = payload_json.get("pipeline_job_id")
+        if raw_pipeline_job_id is not None:
+            pipeline_job_id = str(raw_pipeline_job_id)
 
     return {
         "job_id": str(job_id),
         "job_type": str(job_type),
         "status": str(status),
+        "pipeline_job_id": pipeline_job_id,
     }
 
 
@@ -90,6 +104,58 @@ def mark_job_failed(job_id: str) -> None:
         conn.commit()
 
 
+def mark_pipeline_job_running(pipeline_job_id: str) -> None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE jobs
+                SET status = %s
+                WHERE id = %s AND status = %s
+                """,
+                ("running", int(pipeline_job_id), "pending"),
+            )
+
+        conn.commit()
+
+
+def sync_pipeline_job_status(pipeline_job_id: str) -> None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT status, COUNT(*)
+                FROM jobs
+                WHERE payload_json->>'pipeline_job_id' = %s
+                GROUP BY status
+                """,
+                (pipeline_job_id,),
+            )
+            status_rows = cur.fetchall()
+
+            status_counts = {str(status): int(count) for status, count in status_rows}
+
+            if status_counts.get("failed", 0) > 0:
+                new_status = "failed"
+            elif status_counts and sum(status_counts.values()) == status_counts.get("done", 0):
+                new_status = "done"
+            elif status_counts.get("running", 0) > 0 or status_counts.get("done", 0) > 0:
+                new_status = "running"
+            else:
+                new_status = "pending"
+
+            cur.execute(
+                """
+                UPDATE jobs
+                SET status = %s
+                WHERE id = %s
+                """,
+                (new_status, int(pipeline_job_id)),
+            )
+
+        conn.commit()
+
+
 def run_worker() -> None:
     print("model-training worker ready", flush=True)
 
@@ -102,7 +168,10 @@ def run_worker() -> None:
             continue
 
         job_id = job["job_id"]
+        pipeline_job_id = job["pipeline_job_id"]
         print(f"model-training claimed job {job_id}", flush=True)
+        if pipeline_job_id is not None:
+            mark_pipeline_job_running(pipeline_job_id)
 
         try:
             print(f"model-training processing job {job_id}", flush=True)
@@ -116,7 +185,11 @@ def run_worker() -> None:
                 flush=True,
             )
             mark_job_done(job_id)
+            if pipeline_job_id is not None:
+                sync_pipeline_job_status(pipeline_job_id)
             print(f"model-training completed job {job_id}", flush=True)
         except Exception:
             mark_job_failed(job_id)
+            if pipeline_job_id is not None:
+                sync_pipeline_job_status(pipeline_job_id)
             print(f"model-training failed job {job_id}", flush=True)

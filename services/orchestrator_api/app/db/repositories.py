@@ -5,6 +5,10 @@ from psycopg.types.json import Json
 
 
 def create_job(job: JobCreate) -> Job:
+    payload = {"message": job.message}
+    if job.pipeline_job_id is not None:
+        payload["pipeline_job_id"] = job.pipeline_job_id
+
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -13,7 +17,7 @@ def create_job(job: JobCreate) -> Job:
                 VALUES (%s, %s, %s)
                 RETURNING id, job_type, status
                 """,
-                (job.job_type, job.status, Json({"message": job.message})),
+                (job.job_type, job.status, Json(payload)),
             )
             row = cur.fetchone()
 
@@ -29,6 +33,7 @@ def create_job(job: JobCreate) -> Job:
         job_type=job_type,
         status=status,
         message=job.message,
+        pipeline_job_id=job.pipeline_job_id,
     )
 
 
@@ -49,9 +54,13 @@ def list_jobs() -> list[Job]:
     for row in rows:
         job_id, job_type, status, payload_json = row
         message = ""
+        pipeline_job_id = None
 
         if isinstance(payload_json, dict):
             message = str(payload_json.get("message", ""))
+            raw_pipeline_job_id = payload_json.get("pipeline_job_id")
+            if raw_pipeline_job_id is not None:
+                pipeline_job_id = str(raw_pipeline_job_id)
 
         jobs.append(
             Job(
@@ -59,6 +68,7 @@ def list_jobs() -> list[Job]:
                 job_type=job_type,
                 status=status,
                 message=message,
+                pipeline_job_id=pipeline_job_id,
             )
         )
 

@@ -26,6 +26,7 @@ class JobCreate(BaseModel):
     job_type: str
     status: JobStatus
     message: str
+    pipeline_job_id: str | None = None
 
 
 class Job(BaseModel):
@@ -33,3 +34,9 @@ class Job(BaseModel):
     job_type: str
     status: JobStatus
     message: str
+    pipeline_job_id: str | None = None
+
+
+class PipelineJobSubmission(BaseModel):
+    pipeline_job: Job
+    queued_jobs: list[Job]
