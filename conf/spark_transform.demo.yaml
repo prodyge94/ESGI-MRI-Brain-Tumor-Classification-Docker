@@ -1,8 +1,8 @@
 input_manifest_path: s3a://datasets/bronze-manifests/current/manifest_bronze.parquet
 raw_root_path: s3a://datasets/raw
-output_images_path: data/demo/images_silver
-output_manifest_path: data/demo/manifest_silver.parquet
-versions_registry_path: data/demo/transform_versions.parquet
+bucket_name: datasets
+export_prefix: null
+current_prefix: silver-manifests/current
 
 app_name: mri-transform-demo
 master: local[4]

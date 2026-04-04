@@ -8,15 +8,14 @@ import io
 import os 
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Iterable
 
-import numpy as np
 from PIL import Image
 from pyspark.sql import DataFrame, Row, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
+from imaging.transforms import prepare_grayscale_image, resample_filter, resize_image
 from spark_jobs.config_utils import (
     as_bool,
     as_int,
@@ -36,9 +35,6 @@ from spark_jobs.spark_df_utils import (
 
 from storage.minio_utils import (
     build_s3_uri,
-    delete_objects_under_prefix,
-    upload_directory,
-    upload_file,
     upload_json_bytes,
 )
 
@@ -86,6 +82,33 @@ def _parse_foreground_threshold(value: Any) -> int:
 
 def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
     target_width, target_height = _parse_target_size(config.get("target_size", [224, 224]))
+    transform_version = str(config.get("transform_version", "v1"))
+
+    output_manifest_path = config.get("output_manifest_path")
+    if output_manifest_path:
+        output_manifest_path = str(output_manifest_path)
+    else:
+        output_manifest_path = None
+
+    bucket_name = config.get("bucket_name")
+    if bucket_name is not None:
+        bucket_name = str(bucket_name).strip() or None
+
+    export_prefix = config.get("export_prefix")
+    if export_prefix:
+        export_prefix = str(export_prefix).rstrip("/")
+    elif bucket_name:
+        export_prefix = f"silver-manifests/exports/{transform_version}"
+    else:
+        export_prefix = None
+
+    current_prefix = config.get("current_prefix")
+    if current_prefix:
+        current_prefix = str(current_prefix).rstrip("/")
+    elif bucket_name:
+        current_prefix = "silver-manifests/current"
+    else:
+        current_prefix = None
 
     return {
         "input_manifest_path": config.get(
@@ -94,15 +117,10 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         "raw_root_path": str(config.get(
             "raw_root_path", "s3a://datasets/raw")
         ),
-        "output_images_path": config.get(
-            "output_images_path", "data/processed/images_silver"
-        ),
-        "output_manifest_path": config.get(
-            "output_manifest_path", "data/processed/manifest_silver.parquet"
-        ),
-        "versions_registry_path": config.get(
-            "versions_registry_path", "data/processed/transform_versions.parquet"
-        ),
+        "output_manifest_path": output_manifest_path,
+        "bucket_name": bucket_name,
+        "export_prefix": export_prefix,
+        "current_prefix": current_prefix,
         "app_name": config.get("app_name", "mri-transform"),
         "master": config.get("master"),
         "partitions": as_positive_int_or_none(config.get("partitions"), "partitions"),
@@ -112,7 +130,7 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         "partition_by": parse_partition_columns(
             config.get("partition_by", ["pathology", "modality"])
         ),
-        "transform_version": str(config.get("transform_version", "v1")),
+        "transform_version": transform_version,
         "resize_strategy": _parse_resize_strategy(config.get("resize_strategy")),
         "target_width": target_width,
         "target_height": target_height,
@@ -142,215 +160,11 @@ def load_settings(config_path: str | None = "conf/spark_transform.yaml") -> dict
     return _resolve_settings(load_config(config_path))
 
 
-def _safe_partition_value(value: Any) -> str:
-    return str(value).replace("/", "_")
-
-def _resample_filter() -> Any:
-    resampling = getattr(Image, "Resampling", None)
-    if resampling is not None:
-        return resampling.LANCZOS
-    return getattr(Image, "LANCZOS", getattr(Image, "BICUBIC", 3))
-
-
-def _resize_image(
-    image: Image.Image,
-    target_width: int,
-    target_height: int,
-    strategy: str,
-    resample_filter: Any,
-) -> Image.Image:
-    if strategy == "stretch":
-        return image.resize((target_width, target_height), resample_filter)
-
-    src_w, src_h = image.size
-    src_ratio = src_w / src_h
-    dst_ratio = target_width / target_height
-
-    if strategy == "center_crop":
-        if src_ratio > dst_ratio:
-            crop_w = int(src_h * dst_ratio)
-            left = (src_w - crop_w) // 2
-            image = image.crop((left, 0, left + crop_w, src_h))
-        else:
-            crop_h = int(src_w / dst_ratio)
-            top = (src_h - crop_h) // 2
-            image = image.crop((0, top, src_w, top + crop_h))
-        return image.resize((target_width, target_height), resample_filter)
-
-    resized = image.copy()
-    resized.thumbnail((target_width, target_height), resample_filter)
-    canvas = Image.new("L", (target_width, target_height), color=0)
-    paste_x = (target_width - resized.width) // 2
-    paste_y = (target_height - resized.height) // 2
-    canvas.paste(resized, (paste_x, paste_y))
-    return canvas
-
-
-def _fill_mask_holes(mask: np.ndarray) -> np.ndarray:
-    height, width = mask.shape
-    visited = np.zeros((height, width), dtype=bool)  # pixels linked to black border
-    # through neighbor pixels path
-    stack: list[tuple[int, int]] = []
-
-    def _push_if_background(row: int, col: int) -> None:
-        if mask[row, col] or visited[row, col]:
-            return
-        visited[row, col] = True
-        stack.append((row, col))
-
-    for col in range(width):
-        _push_if_background(0, col)
-        _push_if_background(height - 1, col)
-    for row in range(height):
-        _push_if_background(row, 0)
-        _push_if_background(row, width - 1)
-
-    while stack:
-        row, col = stack.pop()
-        for row_offset, col_offset in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            next_row = row + row_offset
-            next_col = col + col_offset
-            if not (0 <= next_row < height and 0 <= next_col < width):
-                continue
-            if mask[next_row, next_col] or visited[next_row, next_col]:
-                continue
-            visited[next_row, next_col] = True
-            stack.append((next_row, next_col))
-
-    return mask | (~visited)
-
-
-def _largest_connected_component(mask: np.ndarray) -> np.ndarray:
-    
-    height, width = mask.shape
-    visited = np.zeros((height, width), dtype=bool)
-    largest_component: list[tuple[int, int]] = []
-
-    for start_row in range(height):
-        for start_col in range(width):
-            if not mask[start_row, start_col] or visited[start_row, start_col]:
-                continue
-
-            # new useful pixels found
-
-            stack = [(start_row, start_col)]
-            component: list[tuple[int, int]] = []
-            visited[start_row, start_col] = True 
-
-            # explore the group
-            while stack:
-                row, col = stack.pop()
-                component.append((row, col))
-
-                # check neighbor pixels
-                for row_offset, col_offset in (
-                    (-1, 0),
-                    (1, 0),
-                    (0, -1),
-                    (0, 1),
-                ):
-                    next_row = row + row_offset
-                    next_col = col + col_offset
-                    if not (0 <= next_row < height and 0 <= next_col < width):
-                        continue
-                    if not mask[next_row, next_col] or visited[next_row, next_col]:
-                        continue
-
-                    # add neighbor pixel to stack as useful pixel
-                    visited[next_row, next_col] = True  # avoid reexploring this pixel
-                    # to avoid counting same pixels multiple times because of neighbor comparisons
-                    stack.append((next_row, next_col))
-
-            if len(component) > len(largest_component):
-                # memorize biggest group so far
-                largest_component = component
-
-    result = np.zeros_like(mask, dtype=bool)
-    for row, col in largest_component:
-        result[row, col] = True
-    return result
-
-
-def _extract_foreground_mask(
-    image_array: np.ndarray,
-    threshold: int,
-) -> np.ndarray | None:
-    
-    foreground = image_array > float(threshold)
-    if not np.any(foreground):
-        return None
-
-    largest_component = _largest_connected_component(foreground)
-    if not np.any(largest_component):
-        return None
-    return _fill_mask_holes(largest_component)
-
-
-def _crop_to_foreground(
-    image_array: np.ndarray,
-    foreground_mask: np.ndarray,
-    margin_pixels: int = 4,
-) -> tuple[np.ndarray, np.ndarray]:
-    
-    foreground_rows, foreground_cols = np.where(foreground_mask)
-    top = max(0, int(foreground_rows.min()) - margin_pixels)
-    bottom = min(image_array.shape[0], int(foreground_rows.max()) + margin_pixels + 1)
-    left = max(0, int(foreground_cols.min()) - margin_pixels)
-    right = min(image_array.shape[1], int(foreground_cols.max()) + margin_pixels + 1)
-    return (
-        image_array[top:bottom, left:right],
-        foreground_mask[top:bottom, left:right],
-    )
-
-
-def _normalize_intensity(
-    image_array: np.ndarray,
-    foreground_mask: np.ndarray | None,
-) -> np.ndarray:
-    
-    values = image_array[foreground_mask] if foreground_mask is not None else image_array.reshape(-1)
-    if values.size == 0:
-        return image_array
-
-    low = float(np.percentile(values, 1))
-    high = float(np.percentile(values, 99))
-    if high <= low:
-        return image_array
-
-    normalized = np.clip((image_array - low) / (high - low), 0.0, 1.0) * 255.0
-    return normalized.astype(np.float32)
-
-
-def _prepare_grayscale_image(
-    gray_image: Image.Image,
+def _build_transform_metadata_payload(
     settings: dict[str, Any],
-) -> Image.Image:
-    image_array = np.asarray(gray_image, dtype=np.float32)
-    foreground_mask = _extract_foreground_mask(
-        image_array,
-        int(settings["foreground_threshold"]),
-    )
-
-    if settings["foreground_crop_enabled"] and foreground_mask is not None:
-        image_array, foreground_mask = _crop_to_foreground(image_array, foreground_mask)
-
-    if settings["intensity_normalization_enabled"]:
-        image_array = _normalize_intensity(image_array, foreground_mask)
-
-    if settings["foreground_mask_enabled"] and foreground_mask is not None:
-        image_array = image_array.copy()
-        image_array[~foreground_mask] = 0.0
-
-    return Image.fromarray(np.clip(image_array, 0, 255).astype(np.uint8), mode="L")
-
-
-def _write_version_metadata(settings: dict[str, Any]) -> str:
-    """Persist transform settings for traceability under images_silver/<version>/."""
-    version_root = Path(settings["output_images_path"]) / settings["transform_version"]
-    version_root.mkdir(parents=True, exist_ok=True)
-
-    metadata_path = version_root / "metadata.json"
-    metadata = {
+    output_manifest_uri: str,
+) -> dict[str, Any]:
+    return {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "transform_version": settings["transform_version"],
         "target_size": [settings["target_width"], settings["target_height"]],
@@ -363,75 +177,11 @@ def _write_version_metadata(settings: dict[str, Any]) -> str:
         "image_format": "PNG",
         "transform_backend": "pillow_map_partitions",
         "input_manifest_path": settings["input_manifest_path"],
-        "output_manifest_path": settings["output_manifest_path"],
+        "output_manifest_uri": output_manifest_uri,
         "partition_by": settings["partition_by"],
         "partitions": settings["partitions"],
         "shuffle_partitions": settings["shuffle_partitions"],
     }
-    metadata_path.write_text(
-        json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    return str(metadata_path)
-
-
-def _registry_schema() -> T.StructType:
-    return T.StructType(
-        [
-            T.StructField("transform_version", T.StringType(), nullable=False),
-            T.StructField("generated_at_utc", T.StringType(), nullable=False),
-            T.StructField("target_width", T.IntegerType(), nullable=False),
-            T.StructField("target_height", T.IntegerType(), nullable=False),
-            T.StructField("resize_strategy", T.StringType(), nullable=False),
-            T.StructField("image_mode", T.StringType(), nullable=False),
-            T.StructField("image_format", T.StringType(), nullable=False),
-            T.StructField("partition_by", T.StringType(), nullable=False),
-            T.StructField("partitions", T.IntegerType(), nullable=True),
-            T.StructField("shuffle_partitions", T.IntegerType(), nullable=True),
-            T.StructField("rows_written", T.LongType(), nullable=False),
-            T.StructField("input_manifest_path", T.StringType(), nullable=False),
-            T.StructField("output_manifest_path", T.StringType(), nullable=False),
-            T.StructField("output_images_path", T.StringType(), nullable=False),
-        ]
-    )
-
-
-def _upsert_transform_registry(
-    spark: SparkSession,
-    settings: dict[str, Any],
-    rows_written: int,
-) -> str:
-    registry_path = str(settings["versions_registry_path"])
-    new_row = (
-        settings["transform_version"],
-        datetime.now(timezone.utc).isoformat(),
-        settings["target_width"],
-        settings["target_height"],
-        settings["resize_strategy"],
-        "L",
-        "PNG",
-        ",".join(settings["partition_by"]),
-        settings["partitions"],
-        settings["shuffle_partitions"],
-        int(rows_written),
-        settings["input_manifest_path"],
-        settings["output_manifest_path"],
-        settings["output_images_path"],
-    )
-
-    conf_key = "spark.sql.sources.partitionOverwriteMode"
-    previous_overwrite_mode = spark.conf.get(conf_key, "static") or "static"
-    spark.conf.set(conf_key, "dynamic")
-    try:
-        (
-            spark.createDataFrame([new_row], schema=_registry_schema())
-            .write.mode("overwrite")
-            .partitionBy("transform_version")
-            .parquet(registry_path)
-        )
-    finally:
-        spark.conf.set(conf_key, previous_overwrite_mode)
-    return registry_path
 
 
 def _transform_partition(
@@ -442,7 +192,7 @@ def _transform_partition(
     target_width = int(settings["target_width"])
     target_height = int(settings["target_height"])
     resize_strategy = str(settings["resize_strategy"])
-    resample_filter = _resample_filter()
+    selected_resample_filter = resample_filter()
 
     for row in rows:
         image_id = row["image_id"]
@@ -459,13 +209,13 @@ def _transform_partition(
         with Image.open(io.BytesIO(raw_bytes)) as image:
             gray = image.convert("L")
             orig_w, orig_h = gray.size
-            prepared = _prepare_grayscale_image(gray, settings)
-            transformed = _resize_image(
+            prepared = prepare_grayscale_image(gray, settings)
+            transformed = resize_image(
                 image=prepared,
                 target_width=target_width,
                 target_height=target_height,
                 strategy=resize_strategy,
-                resample_filter=resample_filter,
+                resample_filter=selected_resample_filter,
             )
             buffer = io.BytesIO()
             transformed.save(buffer, format="PNG")
@@ -566,80 +316,17 @@ def _build_transform_df(
     )
     return spark.createDataFrame(transformed_rdd, schema=_output_schema())
 
-def _publish_transform_outputs_to_minio(
-    *,
-    settings: dict[str, Any],
-    metadata_path: str,
-) -> dict[str, Any] :
-    bucket_name = os.getenv("MINIO_BUCKET_DATASETS", "datasets")
-    version = settings["transform_version"]
-
-    export_prefix = f"silver-manifests/exports/{version}"
-    current_prefix = "silver-manifests/current"
-
-    manifest_export_prefix = f"{export_prefix}/manifest_silver.parquet"
-    manifest_current_prefix = f"{current_prefix}/manifest_silver.parquet"
-
-    uploaded_export_objects = upload_directory(
-        settings["output_manifest_path"],
-        bucket_name=bucket_name,
-        object_prefix=manifest_export_prefix,
+def _uses_minio_outputs(settings: dict[str, Any]) -> bool:
+    return bool(
+        settings.get("bucket_name")
+        and settings.get("export_prefix")
+        and settings.get("current_prefix")
     )
-
-    delete_objects_under_prefix(bucket_name, manifest_current_prefix)
-    uploaded_current_objects = upload_directory(
-        settings["output_manifest_path"],
-        bucket_name=bucket_name,
-        object_prefix=manifest_current_prefix,
-    )
-
-    metadata_export_object = f"{export_prefix}/metadata.json"
-    metadata_current_object = f"{current_prefix}/metadata.json"
-
-    upload_file(
-        metadata_path,
-        bucket_name=bucket_name,
-        object_name=metadata_export_object,
-    )
-    upload_file(
-        metadata_path,
-        bucket_name=bucket_name,
-        object_name=metadata_current_object,
-    )
-
-    current_pointer_object = upload_json_bytes(
-        {
-            "transform_version": version,
-            "bucket": bucket_name,
-            "export_prefix": export_prefix,
-            "current_prefix": current_prefix,
-            "manifest_export_uri": build_s3_uri(bucket_name, manifest_export_prefix),
-            "manifest_current_uri": build_s3_uri(bucket_name, manifest_current_prefix),
-            "metadata_export_uri": build_s3_uri(bucket_name, metadata_export_object),
-            "metadata_current_uri": build_s3_uri(bucket_name, metadata_current_object),
-        },
-        bucket_name=bucket_name,
-        object_name="silver-manifests/current.json",
-    )
-
-    return {
-        "bucket_name": bucket_name,
-        "export_prefix": export_prefix,
-        "current_prefix": current_prefix,
-        "manifest_export_uri": build_s3_uri(bucket_name, manifest_export_prefix),
-        "manifest_current_uri": build_s3_uri(bucket_name, manifest_current_prefix),
-        "metadata_export_uri": build_s3_uri(bucket_name, metadata_export_object),
-        "metadata_current_uri": build_s3_uri(bucket_name, metadata_current_object),
-        "current_pointer_uri": build_s3_uri(bucket_name, current_pointer_object),
-        "uploaded_export_objects": len(uploaded_export_objects),
-        "uploaded_current_objects": len(uploaded_current_objects),
-    }
 
 
 def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
     """Run transform pipeline from normalized or partial settings."""
     resolved_settings = _resolve_settings(settings)
-    metadata_path = _write_version_metadata(resolved_settings)
 
     configure_shuffle_partitions(
         spark,
@@ -658,29 +345,111 @@ def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, An
         partition_by,
     )
 
+    if _uses_minio_outputs(resolved_settings):
+        bucket_name = str(resolved_settings["bucket_name"])
+        export_prefix = str(resolved_settings["export_prefix"])
+        current_prefix = str(resolved_settings["current_prefix"])
+        export_manifest_path = (
+            f"s3a://{bucket_name}/{export_prefix}/manifest_silver.parquet"
+        )
+        current_manifest_path = (
+            f"s3a://{bucket_name}/{current_prefix}/manifest_silver.parquet"
+        )
+
+        write_partitioned_parquet(
+            transformed_df,
+            export_manifest_path,
+            partition_by,
+        )
+        write_partitioned_parquet(
+            transformed_df,
+            current_manifest_path,
+            partition_by,
+        )
+
+        metadata_export_object = f"{export_prefix}/metadata.json"
+        metadata_current_object = f"{current_prefix}/metadata.json"
+        metadata_payload = _build_transform_metadata_payload(
+            resolved_settings,
+            build_s3_uri(bucket_name, f"{export_prefix}/manifest_silver.parquet"),
+        )
+        upload_json_bytes(
+            metadata_payload,
+            bucket_name=bucket_name,
+            object_name=metadata_export_object,
+        )
+        upload_json_bytes(
+            metadata_payload,
+            bucket_name=bucket_name,
+            object_name=metadata_current_object,
+        )
+
+        current_pointer_object = upload_json_bytes(
+            {
+                "transform_version": resolved_settings["transform_version"],
+                "bucket": bucket_name,
+                "export_prefix": export_prefix,
+                "current_prefix": current_prefix,
+                "manifest_export_uri": build_s3_uri(
+                    bucket_name, f"{export_prefix}/manifest_silver.parquet"
+                ),
+                "manifest_current_uri": build_s3_uri(
+                    bucket_name, f"{current_prefix}/manifest_silver.parquet"
+                ),
+                "metadata_export_uri": build_s3_uri(
+                    bucket_name, metadata_export_object
+                ),
+                "metadata_current_uri": build_s3_uri(
+                    bucket_name, metadata_current_object
+                ),
+            },
+            bucket_name=bucket_name,
+            object_name="silver-manifests/current.json",
+        )
+
+        minio_result = {
+            "bucket_name": bucket_name,
+            "export_prefix": export_prefix,
+            "current_prefix": current_prefix,
+            "manifest_export_uri": build_s3_uri(
+                bucket_name, f"{export_prefix}/manifest_silver.parquet"
+            ),
+            "manifest_current_uri": build_s3_uri(
+                bucket_name, f"{current_prefix}/manifest_silver.parquet"
+            ),
+            "metadata_export_uri": build_s3_uri(
+                bucket_name, metadata_export_object
+            ),
+            "metadata_current_uri": build_s3_uri(
+                bucket_name, metadata_current_object
+            ),
+            "current_pointer_uri": build_s3_uri(
+                bucket_name, current_pointer_object
+            ),
+        }
+
+        return {
+            "settings": resolved_settings,
+            "rows_written": input_rows,
+            "minio": minio_result,
+        }
+
+    if not resolved_settings["output_manifest_path"]:
+        raise ValueError(
+            "Either MinIO output settings or `output_manifest_path` must be provided."
+        )
+
     write_partitioned_parquet(
         transformed_df,
         resolved_settings["output_manifest_path"],
         partition_by,
     )
-    registry_path = _upsert_transform_registry(spark, resolved_settings, input_rows)
-
-    minio_result: dict[str, Any] | None = None 
-    try:
-        minio_result = _publish_transform_outputs_to_minio(
-            settings=resolved_settings,
-            metadata_path=metadata_path,
-        )
-    except Exception as exc:
-        print(f"[transform_job] MinIO publish skipped. Exception error: {exc}")
 
     return {
         "settings": resolved_settings,
         "rows_written": input_rows,
         "output_manifest_path": resolved_settings["output_manifest_path"],
-        "output_metadata_path": metadata_path,
-        "output_registry_path": registry_path,
-        "minio": minio_result
+        "minio": None,
     }
 
 
@@ -695,9 +464,17 @@ def main() -> None:
     print("[transform_job] settings:")
     print(json.dumps(result["settings"], indent=2))
     print(f"[transform_job] rows written: {result['rows_written']}")
-    print(f"[transform_job] output manifest: {result['output_manifest_path']}")
-    print(f"[transform_job] output metadata: {result['output_metadata_path']}")
-    print(f"[transform_job] output registry: {result['output_registry_path']}")
+    if result.get("minio"):
+        print(
+            "[transform_job] current manifest: "
+            f"{result['minio']['manifest_current_uri']}"
+        )
+        print(
+            "[transform_job] current metadata: "
+            f"{result['minio']['metadata_current_uri']}"
+        )
+    else:
+        print(f"[transform_job] output manifest: {result['output_manifest_path']}")
 
     spark.stop()
 

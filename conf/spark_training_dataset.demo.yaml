@@ -1,9 +1,8 @@
 input_manifest_path: s3a://datasets/splits/current/training_manifest.parquet
 
-output_root_path: data/demo/training_dataset
-output_path: null
-current_output_path: data/demo/training_dataset/current
-training_dataset_registry_path: data/demo/training_dataset_versions.parquet
+bucket_name: datasets
+export_prefix: null
+current_prefix: training-datasets/current
 
 app_name: mri-training-dataset-demo
 master: local[2]

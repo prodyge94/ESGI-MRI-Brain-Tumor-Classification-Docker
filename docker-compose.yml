@@ -84,9 +84,6 @@ services:
     container_name: mri-ml-preprocessing
     env_file:
       - infra/env/preprocessing.env
-    volumes:
-      - ./data:/app/data
-      - ./conf:/app/conf
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,10 +98,6 @@ services:
     container_name: mri-model-training
     env_file:
       - infra/env/training.env
-    volumes:
-      - ./data:/app/data
-      - ./conf:/app/conf
-      - ./models:/app/models
     depends_on:
       postgres:
         condition: service_healthy

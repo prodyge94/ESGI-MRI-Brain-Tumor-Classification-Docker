@@ -1,4 +1,4 @@
-input_dataset_path: data/demo/training_dataset/current
+input_dataset_path: /tmp/training_dataset_current
 seed: 42
 
 image_size: [128, 128]
@@ -12,7 +12,7 @@ steps_per_epoch: 2
 validation_steps: 1
 early_stopping_patience: 2
 
-model_output_dir: models/demo_baseline_cnn
+model_output_dir: /tmp/model_training/demo_baseline_cnn
 best_model_filename: best.keras
 final_model_filename: final.keras
 run_summary_filename: train_run_summary.json

@@ -68,6 +68,8 @@ def run_train_classifier_job() -> dict:
 
     dataset_minio = _load_training_dataset_from_minio()
     settings["input_dataset_path"] = dataset_minio["local_cache_dir"]
+    logical_model_name = Path(settings["model_output_dir"]).name
+    settings["model_output_dir"] = str(Path("/tmp/model_training") / logical_model_name)
 
     result = run_training(settings)
     result["dataset_minio"] = dataset_minio
