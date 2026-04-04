@@ -3,3 +3,4 @@ pyspark==3.5.5
 PyYAML
 numpy==1.26.*
 pillow
+minio

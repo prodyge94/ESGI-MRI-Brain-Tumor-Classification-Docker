@@ -240,6 +240,15 @@ def run_export_training_dataset_job() -> None:
             ),
             flush=True,
         )
+        if result.get("minio"):
+            print(
+                (
+                    "ml-preprocessing training dataset published to "
+                    f"{result['minio']['export_uri']} "
+                    f"(current={result['minio']['current_uri']})"
+                ),
+                flush=True,
+            )
     finally:
         spark.stop()
 
@@ -283,8 +292,9 @@ def run_worker() -> None:
                 sync_pipeline_job_status(pipeline_job_id)
             print(f"ml-preprocessing completed {job_type} job {job_id}", flush=True)
 
-        except Exception:
+        except Exception as exc:
             mark_job_failed(job_id)
             if pipeline_job_id is not None:
                 sync_pipeline_job_status(pipeline_job_id)
-            print(f"ml-preprocessing failed {job_type} job {job_id}", flush=True)
+            print(f"ml-preprocessing failed {job_type} job {job_id}: {exc}", flush=True)
+

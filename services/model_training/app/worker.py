@@ -176,6 +176,17 @@ def run_worker() -> None:
         try:
             print(f"model-training processing job {job_id}", flush=True)
             result = run_train_classifier_job()
+
+            if result.get("dataset_minio"):
+                print(
+                    (
+                        "model-training loaded training dataset from "
+                        f"{result['dataset_minio']['current_uri']} "
+                        f"into {result['dataset_minio']['local_cache_dir']}"
+                    ),
+                    flush=True,
+                )
+
             print(
                 (
                     "model-training completed training run with "
@@ -184,12 +195,25 @@ def run_worker() -> None:
                 ),
                 flush=True,
             )
+
+            if result.get("minio"):
+                print(
+                    (
+                        "model-training model artifacts published to "
+                        f"{result['minio']['export_uri']} "
+                        f"(current={result['minio']['current_uri']})"
+                    ),
+                    flush=True,
+                )
+            
+
             mark_job_done(job_id)
             if pipeline_job_id is not None:
                 sync_pipeline_job_status(pipeline_job_id)
             print(f"model-training completed job {job_id}", flush=True)
-        except Exception:
+        except Exception as exc:
             mark_job_failed(job_id)
             if pipeline_job_id is not None:
                 sync_pipeline_job_status(pipeline_job_id)
-            print(f"model-training failed job {job_id}", flush=True)
+            print(f"model-training failed job {job_id}: {exc}", flush=True)
+

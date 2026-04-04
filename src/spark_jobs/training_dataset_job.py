@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import shutil
 from datetime import datetime, timezone
@@ -18,12 +19,22 @@ from spark_jobs.config_utils import (
     parse_partition_columns,
     to_abs_local_path,
 )
+
+
 from spark_jobs.spark_df_utils import (
     build_spark_session,
     configure_shuffle_partitions,
     repartition_dataframe,
     verify_partition_columns,
     write_partitioned_parquet,
+)
+
+
+from storage.minio_utils import (
+    build_s3_uri,
+    delete_objects_under_prefix,
+    upload_directory,
+    upload_json_bytes,
 )
 
 
@@ -135,7 +146,9 @@ def _refresh_current_alias(local_output_path: Path, local_current_path: Path) ->
         local_current_path.unlink()
     elif local_current_path.exists():
         shutil.rmtree(local_current_path)
-    local_current_path.symlink_to(local_output_path.resolve(), target_is_directory=True)
+    relative_target = local_output_path.relative_to(local_current_path.parent)
+    local_current_path.symlink_to(relative_target, target_is_directory=True)
+
 
 
 def _registry_schema() -> T.StructType:
@@ -295,11 +308,61 @@ def _write_dataset_summary(
     return str(summary_path)
 
 
+def _publish_training_dataset_to_minio(
+    *,
+    local_output_path: Path,
+    settings: dict[str, Any],
+    dataset_summary_path: str,
+) -> dict[str, Any]:
+    bucket_name = os.getenv("MINIO_BUCKET_DATASETS", "datasets")
+    export_prefix = f"training-datasets/exports/{settings['export_id']}"
+    current_prefix = "training-datasets/current"
+
+    uploaded_export_objects = upload_directory(
+        local_output_path,
+        bucket_name=bucket_name,
+        object_prefix=export_prefix,
+    )
+
+    delete_objects_under_prefix(bucket_name, current_prefix)
+    uploaded_current_objects = upload_directory(
+        local_output_path,
+        bucket_name=bucket_name,
+        object_prefix=current_prefix,
+    )
+
+    current_pointer_object = upload_json_bytes(
+        {
+            "export_id": settings["export_id"],
+            "bucket": bucket_name,
+            "export_prefix": export_prefix,
+            "current_prefix": current_prefix,
+            "dataset_summary_object": f"{export_prefix}/{DATASET_SUMMARY_FILENAME}",
+            "published_at_utc": datetime.now(timezone.utc).isoformat(),
+            "local_output_path": str(local_output_path),
+            "local_dataset_summary_path": dataset_summary_path,
+        },
+        bucket_name=bucket_name,
+        object_name="training-datasets/current.json",
+    )
+
+    return {
+        "bucket_name": bucket_name,
+        "export_prefix": export_prefix,
+        "current_prefix": current_prefix,
+        "export_uri": build_s3_uri(bucket_name, export_prefix),
+        "current_uri": build_s3_uri(bucket_name, current_prefix),
+        "current_pointer_uri": build_s3_uri(bucket_name, current_pointer_object),
+        "uploaded_export_objects": len(uploaded_export_objects),
+        "uploaded_current_objects": len(uploaded_current_objects),
+    }
+
+
 def run_training_dataset_export(
     spark: SparkSession,
     settings: dict[str, Any],
 ) -> dict[str, Any]:
-    """Run the simplified training dataset export from normalized settings."""
+    
     resolved_settings = _resolve_settings(settings)
 
     configure_shuffle_partitions(
@@ -359,6 +422,16 @@ def run_training_dataset_export(
         distinct_labels=distinct_labels,
     )
 
+    minio_result: dict[str, Any] | None = None
+    try:
+        minio_result = _publish_training_dataset_to_minio(
+            local_output_path=local_output_path,
+            settings=resolved_settings,
+            dataset_summary_path=dataset_summary_path,
+        )
+    except Exception as exc:
+        print(f"[training_dataset_job] MinIO publish skipped: {exc}")
+
     return {
         "settings": resolved_settings,
         "rows_total": int(rows_total),
@@ -371,6 +444,7 @@ def run_training_dataset_export(
         "training_manifest_path": str(training_manifest_output_path),
         "dataset_summary_path": dataset_summary_path,
         "output_registry_path": registry_path,
+        "minio": minio_result,
     }
 
 
