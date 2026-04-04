@@ -7,7 +7,6 @@ import argparse
 import io
 import os 
 import json
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -17,7 +16,6 @@ from PIL import Image
 from pyspark.sql import DataFrame, Row, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
-from pyspark.sql.window import Window
 
 from spark_jobs.config_utils import (
     as_bool,
@@ -26,7 +24,6 @@ from spark_jobs.config_utils import (
     as_positive_int_or_none,
     load_config,
     parse_partition_columns,
-    resolve_local_path,
 )
 
 from spark_jobs.spark_df_utils import (
@@ -89,13 +86,13 @@ def _parse_foreground_threshold(value: Any) -> int:
 
 def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
     target_width, target_height = _parse_target_size(config.get("target_size", [224, 224]))
-    debug_export_n = as_positive_int_or_none(config.get("debug_export_n"), "debug_export_n")
-    if debug_export_n is None:
-        debug_export_n = 100
 
     return {
         "input_manifest_path": config.get(
             "input_manifest_path", "data/processed/manifest_bronze.parquet"
+        ),
+        "raw_root_path": str(config.get(
+            "raw_root_path", "s3a://datasets/raw")
         ),
         "output_images_path": config.get(
             "output_images_path", "data/processed/images_silver"
@@ -137,19 +134,6 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         "foreground_threshold": _parse_foreground_threshold(
             config.get("foreground_threshold")
         ),
-        "debug_export_enabled": as_bool(
-            config.get("debug_export_enabled"),
-            "debug_export_enabled",
-            False,
-        ),
-        "debug_export_path": str(
-            config.get("debug_export_path", "data/debug/transform_preview")
-        ),
-        "debug_export_n": debug_export_n,
-        "debug_export_per_class": as_positive_int_or_none(
-            config.get("debug_export_per_class"), "debug_export_per_class"
-        ),
-        "debug_export_seed": as_int(config.get("debug_export_seed"), "debug_export_seed", 42),
     }
 
 
@@ -383,11 +367,6 @@ def _write_version_metadata(settings: dict[str, Any]) -> str:
         "partition_by": settings["partition_by"],
         "partitions": settings["partitions"],
         "shuffle_partitions": settings["shuffle_partitions"],
-        "debug_export_enabled": settings["debug_export_enabled"],
-        "debug_export_path": settings["debug_export_path"],
-        "debug_export_n": settings["debug_export_n"],
-        "debug_export_per_class": settings["debug_export_per_class"],
-        "debug_export_seed": settings["debug_export_seed"],
     }
     metadata_path.write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
@@ -472,9 +451,12 @@ def _transform_partition(
         label_idx = row["label_idx"]
         modality = row["modality"]
         file_size = row["file_size"]
+        raw_bytes = row["raw_bytes"]
 
-        local_raw_path = resolve_local_path(raw_path)
-        with Image.open(local_raw_path) as image:
+        if raw_bytes is None:
+            raise ValueError(f"Missing raw bytes for image: {image_id}")
+
+        with Image.open(io.BytesIO(raw_bytes)) as image:
             gray = image.convert("L")
             orig_w, orig_h = gray.size
             prepared = _prepare_grayscale_image(gray, settings)
@@ -528,6 +510,22 @@ def _output_schema() -> T.StructType:
     )
 
 
+def _build_raw_bytes_df(
+    spark: SparkSession,
+    raw_root_path: str,
+) -> DataFrame:
+    return (
+        spark.read.format("binaryFile")
+        .option("recursiveFileLookup", "true")
+        .load(raw_root_path)
+        .select(
+            F.col("path").alias("raw_path"),
+            F.col("content").alias("raw_bytes"),
+        )
+    )
+
+
+
 def _build_transform_df(
     spark: SparkSession,
     manifest_df: DataFrame,
@@ -547,7 +545,7 @@ def _build_transform_df(
             "Input manifest is missing required columns: " + ", ".join(missing)
         )
 
-    base_df = manifest_df.select(
+    base_manifest_df = manifest_df.select(
         "image_id",
         "raw_path",
         "pathology",
@@ -556,81 +554,17 @@ def _build_transform_df(
         "file_size",
     )
 
+    raw_bytes_df = _build_raw_bytes_df(spark, settings["raw_root_path"])
+
+    base_df = base_manifest_df.join(raw_bytes_df, on="raw_path", how="inner")
+
+    if base_df.count() != base_manifest_df.count():
+        raise ValueError("Some raw images could not be reloaded from storage.")
+
     transformed_rdd = base_df.rdd.mapPartitions(
         lambda rows: _transform_partition(rows, settings)
     )
     return spark.createDataFrame(transformed_rdd, schema=_output_schema())
-
-
-def _resolve_debug_sample_df(
-    transformed_df: DataFrame,
-    settings: dict[str, Any],
-) -> DataFrame:
-    debug_export_per_class = settings["debug_export_per_class"]
-    seed = settings["debug_export_seed"]
-
-    if debug_export_per_class:
-        sample_window = Window.partitionBy("pathology").orderBy(F.rand(seed))
-        return (
-            transformed_df.withColumn(
-                "__sample_row_number", F.row_number().over(sample_window)
-            )
-            .where(F.col("__sample_row_number") <= F.lit(debug_export_per_class))
-            .drop("__sample_row_number")
-        )
-
-    return transformed_df.orderBy(F.rand(seed)).limit(int(settings["debug_export_n"]))
-
-
-def _export_debug_preview(transformed_df: DataFrame, settings: dict[str, Any]) -> dict[str, Any]:
-    if not settings["debug_export_enabled"]:
-        return {
-            "debug_rows_exported": 0,
-            "debug_export_path": None,
-        }
-
-    debug_version_root = (
-        Path(settings["debug_export_path"]) / settings["transform_version"]
-    ).resolve()
-    
-    # clean up debug folder destination
-    if debug_version_root.is_symlink() or debug_version_root.is_file():
-        debug_version_root.unlink()
-    elif debug_version_root.exists():
-        shutil.rmtree(debug_version_root)
-    debug_version_root.mkdir(parents=True, exist_ok=True)
-
-    sample_df = _resolve_debug_sample_df(
-        transformed_df.select(
-            "image_id",
-            "pathology",
-            "modality",
-            "processed_bytes",
-        ),
-        settings,
-    )
-
-    exported_rows = 0
-    for row in sample_df.collect():
-        image_bytes = row["processed_bytes"]
-        if image_bytes is None:
-            raise ValueError("Debug export requires non-null `processed_bytes`.")
-
-        output_file = (
-            debug_version_root
-            / f"pathology={_safe_partition_value(row['pathology'])}"
-            / f"modality={_safe_partition_value(row['modality'])}"
-            / f"{row['image_id']}.png"
-        )
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        output_file.write_bytes(bytes(image_bytes))
-        exported_rows += 1
-
-    return {
-        "debug_rows_exported": exported_rows,
-        "debug_export_path": str(debug_version_root),
-    }
-
 
 def _publish_transform_outputs_to_minio(
     *,
@@ -729,16 +663,6 @@ def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, An
         resolved_settings["output_manifest_path"],
         partition_by,
     )
-
-    debug_info = {
-        "debug_rows_exported": 0,
-        "debug_export_path": None,
-    }
-    if resolved_settings["debug_export_enabled"]:
-        debug_info = _export_debug_preview(
-            spark.read.parquet(resolved_settings["output_manifest_path"]),
-            resolved_settings,
-        )
     registry_path = _upsert_transform_registry(spark, resolved_settings, input_rows)
 
     minio_result: dict[str, Any] | None = None 
@@ -756,8 +680,6 @@ def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, An
         "output_manifest_path": resolved_settings["output_manifest_path"],
         "output_metadata_path": metadata_path,
         "output_registry_path": registry_path,
-        "debug_rows_exported": debug_info["debug_rows_exported"],
-        "debug_export_path": debug_info["debug_export_path"],
         "minio": minio_result
     }
 
@@ -776,8 +698,6 @@ def main() -> None:
     print(f"[transform_job] output manifest: {result['output_manifest_path']}")
     print(f"[transform_job] output metadata: {result['output_metadata_path']}")
     print(f"[transform_job] output registry: {result['output_registry_path']}")
-    print(f"[transform_job] debug rows exported: {result['debug_rows_exported']}")
-    print(f"[transform_job] debug export path: {result['debug_export_path']}")
 
     spark.stop()
 

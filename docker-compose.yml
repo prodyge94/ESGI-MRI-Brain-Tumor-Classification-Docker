@@ -43,6 +43,22 @@ services:
     entrypoint: ["/bin/sh", "/create-buckets.sh"]
     restart: "no"
 
+  minio-data-seeder:
+    image: minio/mc:latest
+    container_name: mri-minio-data-seeder
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - ./infra/docker/minio/init/seed-raw-data.sh:/seed-raw-data.sh:ro
+      - ./data/raw:/seed-data/raw:ro
+    entrypoint: ["/bin/sh", "/seed-raw-data.sh"]
+    restart: "no"
+      
+
 
   orchestrator-api:
     build:
@@ -74,7 +90,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
+      minio-data-seeder:
         condition: service_completed_successfully
     restart: unless-stopped 
 
@@ -92,7 +108,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
+      minio-data-seeder:
         condition: service_completed_successfully
     restart: unless-stopped
 

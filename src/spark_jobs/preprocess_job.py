@@ -68,13 +68,18 @@ def load_settings(config_path: str | None = "conf/spark_preprocess.yaml") -> dic
     """Load and normalize settings from config file."""
     return _resolve_settings(load_config(config_path))
 
-def _resolve_binary_input_paths(input_path: str) -> list[str]:
-    """Resolve top-level class directories as explicit binaryFile inputs.
 
-    Passing explicit class directories allows Spark to read folders like `_NORMAL ...`
-    while still keeping file listing and decoding distributed.
-    """
-    local_root = to_abs_local_path(input_path)
+def _is_s3a_path(path: str) -> bool:
+    return str(path).startswith("s3a://")
+
+def _resolve_binary_input_paths(input_path: str) -> list[str]:
+    """Resolve binaryFile input paths for local filesystems or S3A-compatible storage."""
+    normalized_input_path = str(input_path).rstrip("/")
+
+    if _is_s3a_path(normalized_input_path):
+        return [normalized_input_path]
+
+    local_root = to_abs_local_path(normalized_input_path)
     if not local_root.exists():
         raise FileNotFoundError(f"Input path not found: {local_root}")
     if not local_root.is_dir():
