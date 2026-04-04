@@ -81,20 +81,22 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         split_id = f"split_seed{seed}_r{_ratio_tag(train_ratio, val_ratio, test_ratio)}_{timestamp}"
 
-    output_splits_path = str(config.get("output_splits_path", "data/processed/splits"))
+    output_splits_path = str(config.get("output_splits_path", "data/processed/splits")).rstrip("/")
+
     output_manifest_path = config.get("output_manifest_path")
     if output_manifest_path:
         output_manifest_path = str(output_manifest_path)
     else:
-        output_manifest_path = str(
-            Path(output_splits_path) / split_id / "training_manifest.parquet"
+        output_manifest_path = f"{output_splits_path}/{split_id}/training_manifest.parquet"
+
+    current_output_manifest_path = config.get("current_output_manifest_path")
+    if current_output_manifest_path:
+        current_output_manifest_path = str(current_output_manifest_path)
+    else:
+        current_output_manifest_path = (
+            f"{output_splits_path}/current/training_manifest.parquet"
         )
-    current_output_manifest_path = str(
-        config.get(
-            "current_output_manifest_path",
-            Path(output_splits_path) / "current" / "training_manifest.parquet",
-        )
-    )
+
 
     return {
         "input_manifest_path": str(

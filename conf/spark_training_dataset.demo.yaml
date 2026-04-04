@@ -1,4 +1,4 @@
-input_manifest_path: data/demo/splits/current/training_manifest.parquet
+input_manifest_path: s3a://datasets/splits/current/training_manifest.parquet
 
 output_root_path: data/demo/training_dataset
 output_path: null

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os 
 from typing import Sequence
 
 from pyspark.sql import DataFrame, SparkSession
@@ -48,13 +49,50 @@ def repartition_dataframe(
     return df
 
 
+def _configure_s3a_for_minio(builder: SparkSession.Builder) -> SparkSession.Builder :
+    endpoint = os.getenv("MINIO_ENDPOINT", "").strip()
+    access_key = os.getenv("MINIO_ACCESS_KEY", "").strip()
+    secret_key = os.getenv("MINIO_SECRET_KEY", "").strip()
+
+    if not endpoint or not access_key or not secret_key:
+        return builder 
+    
+    endpoint_value = endpoint
+    secure = os.getenv("MINIO_SECURE", "false").strip().lower() == "true"
+
+    if endpoint.startswith(("http://", "https://")):
+        endpoint_value = endpoint 
+        secure = endpoint.startswith("https://")
+    else:
+        schema = "https" if secure else "http"
+        endpoint_value = f"{schema}://{endpoint}"
+
+    return (
+        builder.config("spark.hadoop.fs.s3a.endpoint", endpoint_value)
+        .config("spark.hadoop.fs.s3a.access.key", access_key)
+        .config("spark.hadoop.fs.s3a.secret.key", secret_key)
+        .config("spark.hadoop.fs.s3a.path.style.access", "true")
+        .config("spark.hadoop.fs.s3a.connection.ssl.enabled", str(secure).lower())
+        .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
+        .config(
+            "spark.jars.packages",
+            "org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262"
+
+        )
+    )
+
+
 def build_spark_session(
     app_name: str,
     master: str | None,
 ) -> SparkSession:
     builder = SparkSession.builder.appName(app_name)
+
     if master:
         builder = builder.master(master)
+
+    builder = _configure_s3a_for_minio(builder=builder)
+
     return builder.getOrCreate()
 
 

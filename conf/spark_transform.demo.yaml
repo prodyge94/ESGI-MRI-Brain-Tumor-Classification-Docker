@@ -1,4 +1,4 @@
-input_manifest_path: data/demo/manifest_bronze.parquet
+input_manifest_path: s3a://datasets/bronze-manifests/current/manifest_bronze.parquet
 output_images_path: data/demo/images_silver
 output_manifest_path: data/demo/manifest_silver.parquet
 versions_registry_path: data/demo/transform_versions.parquet

@@ -193,8 +193,7 @@ if "jobs" not in st.session_state:
 if "job_history_page" not in st.session_state:
     st.session_state["job_history_page"] = 1
 
-st.title("MRI Docker Platform")
-st.caption("Streamlit control panel for the Docker orchestration POC")
+st.title("MRI Jobs Orchestration")
 
 st.subheader("System")
 st.write(f"Configured API URL: `{API_URL}`")
@@ -399,9 +398,6 @@ else:
     st.info("No jobs available yet.")
 
 st.divider()
-
-st.subheader("POC Status")
-st.write("The current demo flow uses PostgreSQL-backed jobs and Docker workers.")
 
 if auto_refresh_enabled:
     time.sleep(3)

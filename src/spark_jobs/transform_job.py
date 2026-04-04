@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os 
 import json
 import shutil
 from datetime import datetime, timezone
@@ -27,12 +28,21 @@ from spark_jobs.config_utils import (
     parse_partition_columns,
     resolve_local_path,
 )
+
 from spark_jobs.spark_df_utils import (
     build_spark_session,
     configure_shuffle_partitions,
     repartition_dataframe,
     verify_partition_columns,
     write_partitioned_parquet,
+)
+
+from storage.minio_utils import (
+    build_s3_uri,
+    delete_objects_under_prefix,
+    upload_directory,
+    upload_file,
+    upload_json_bytes,
 )
 
 
@@ -622,6 +632,76 @@ def _export_debug_preview(transformed_df: DataFrame, settings: dict[str, Any]) -
     }
 
 
+def _publish_transform_outputs_to_minio(
+    *,
+    settings: dict[str, Any],
+    metadata_path: str,
+) -> dict[str, Any] :
+    bucket_name = os.getenv("MINIO_BUCKET_DATASETS", "datasets")
+    version = settings["transform_version"]
+
+    export_prefix = f"silver-manifests/exports/{version}"
+    current_prefix = "silver-manifests/current"
+
+    manifest_export_prefix = f"{export_prefix}/manifest_silver.parquet"
+    manifest_current_prefix = f"{current_prefix}/manifest_silver.parquet"
+
+    uploaded_export_objects = upload_directory(
+        settings["output_manifest_path"],
+        bucket_name=bucket_name,
+        object_prefix=manifest_export_prefix,
+    )
+
+    delete_objects_under_prefix(bucket_name, manifest_current_prefix)
+    uploaded_current_objects = upload_directory(
+        settings["output_manifest_path"],
+        bucket_name=bucket_name,
+        object_prefix=manifest_current_prefix,
+    )
+
+    metadata_export_object = f"{export_prefix}/metadata.json"
+    metadata_current_object = f"{current_prefix}/metadata.json"
+
+    upload_file(
+        metadata_path,
+        bucket_name=bucket_name,
+        object_name=metadata_export_object,
+    )
+    upload_file(
+        metadata_path,
+        bucket_name=bucket_name,
+        object_name=metadata_current_object,
+    )
+
+    current_pointer_object = upload_json_bytes(
+        {
+            "transform_version": version,
+            "bucket": bucket_name,
+            "export_prefix": export_prefix,
+            "current_prefix": current_prefix,
+            "manifest_export_uri": build_s3_uri(bucket_name, manifest_export_prefix),
+            "manifest_current_uri": build_s3_uri(bucket_name, manifest_current_prefix),
+            "metadata_export_uri": build_s3_uri(bucket_name, metadata_export_object),
+            "metadata_current_uri": build_s3_uri(bucket_name, metadata_current_object),
+        },
+        bucket_name=bucket_name,
+        object_name="silver-manifests/current.json",
+    )
+
+    return {
+        "bucket_name": bucket_name,
+        "export_prefix": export_prefix,
+        "current_prefix": current_prefix,
+        "manifest_export_uri": build_s3_uri(bucket_name, manifest_export_prefix),
+        "manifest_current_uri": build_s3_uri(bucket_name, manifest_current_prefix),
+        "metadata_export_uri": build_s3_uri(bucket_name, metadata_export_object),
+        "metadata_current_uri": build_s3_uri(bucket_name, metadata_current_object),
+        "current_pointer_uri": build_s3_uri(bucket_name, current_pointer_object),
+        "uploaded_export_objects": len(uploaded_export_objects),
+        "uploaded_current_objects": len(uploaded_current_objects),
+    }
+
+
 def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
     """Run transform pipeline from normalized or partial settings."""
     resolved_settings = _resolve_settings(settings)
@@ -661,6 +741,15 @@ def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, An
         )
     registry_path = _upsert_transform_registry(spark, resolved_settings, input_rows)
 
+    minio_result: dict[str, Any] | None = None 
+    try:
+        minio_result = _publish_transform_outputs_to_minio(
+            settings=resolved_settings,
+            metadata_path=metadata_path,
+        )
+    except Exception as exc:
+        print(f"[transform_job] MinIO publish skipped. Exception error: {exc}")
+
     return {
         "settings": resolved_settings,
         "rows_written": input_rows,
@@ -669,6 +758,7 @@ def run_transform(spark: SparkSession, settings: dict[str, Any]) -> dict[str, An
         "output_registry_path": registry_path,
         "debug_rows_exported": debug_info["debug_rows_exported"],
         "debug_export_path": debug_info["debug_export_path"],
+        "minio": minio_result
     }
 
 

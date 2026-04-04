@@ -1,5 +1,5 @@
 input_path: data/raw
-output_manifest_path: data/demo/manifest_bronze.parquet
+output_manifest_path: s3a://datasets/bronze-manifests/current/manifest_bronze.parquet
 app_name: mri-manifest-preprocess-demo
 master: local[1]
 

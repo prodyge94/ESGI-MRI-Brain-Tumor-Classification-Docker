@@ -24,6 +24,8 @@ from spark_jobs.transform_job import load_settings as load_transform_settings
 from spark_jobs.transform_job import run_transform
 from spark_jobs.spark_df_utils import build_spark_session
 
+from orchestration.artifact_repository import create_artifact
+
 
 PIPELINE_JOB_TYPES = (
     "preprocess",
@@ -138,6 +140,51 @@ def mark_pipeline_job_running(pipeline_job_id: str) -> None:
         conn.commit()
 
 
+def register_preprocess_artifacts(job_id: str, result: dict) -> None:
+    with get_connection() as conn:
+        create_artifact(
+            conn=conn,
+            job_id=job_id,
+            artifact_type="bronze_manifest_current",
+            uri=result["output_path"],
+            metadata_json={
+                "rows_written": result["rows_written"],
+                "input_path": result["settings"]["input_path"],
+                "partition_by": result["settings"]["partition_by"],
+                "sample_per_group": result["settings"]["sample_per_group"],
+                "sample_seed": result["settings"]["sample_seed"],
+            },
+        )
+        conn.commit()
+
+
+def register_training_dataset_artifacts(job_id: str, result: dict) -> None:
+    minio_result = result.get("minio")
+    if not minio_result:
+        return
+
+    with get_connection() as conn:
+        create_artifact(
+            conn=conn,
+            job_id=job_id,
+            artifact_type="training_dataset_current",
+            uri=minio_result["current_uri"],
+            metadata_json={
+                "export_id": result["settings"]["export_id"],
+                "bucket_name": minio_result["bucket_name"],
+                "current_prefix": minio_result["current_prefix"],
+                "export_uri": minio_result["export_uri"],
+                "current_pointer_uri": minio_result["current_pointer_uri"],
+                "rows_total": result["rows_total"],
+                "rows_train": result["rows_train"],
+                "rows_val": result["rows_val"],
+                "rows_test": result["rows_test"],
+            },
+        )
+        conn.commit()
+
+
+
 def sync_pipeline_job_status(pipeline_job_id: str) -> None:
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -176,7 +223,7 @@ def sync_pipeline_job_status(pipeline_job_id: str) -> None:
 
 
 
-def run_preprocess_job() -> None:
+def run_preprocess_job() -> dict:
     settings = load_settings("conf/spark_preprocess.demo.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
@@ -186,11 +233,12 @@ def run_preprocess_job() -> None:
             f"ml-preprocessing preprocess completed with {result['rows_written']} rows",
             flush=True,
         )
+        return result 
     finally:
         spark.stop()
 
 
-def run_transform_job() -> None:
+def run_transform_job() -> dict:
     settings = load_transform_settings("conf/spark_transform.demo.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
@@ -200,11 +248,12 @@ def run_transform_job() -> None:
             f"ml-preprocessing transform completed with {result['rows_written']} rows",
             flush=True,
         )
+        return result 
     finally:
         spark.stop()
 
 
-def run_split_job() -> None:
+def run_split_job() -> dict:
     settings = load_split_settings("conf/spark_split.demo.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
@@ -220,11 +269,58 @@ def run_split_job() -> None:
             ),
             flush=True,
         )
+        return result 
     finally:
         spark.stop()
 
 
-def run_export_training_dataset_job() -> None:
+def register_transform_artifacts(job_id: str, result: dict) -> None:
+    minio_result = result.get("minio")
+    if not minio_result:
+        return
+
+    with get_connection() as conn:
+        create_artifact(
+            conn=conn,
+            job_id=job_id,
+            artifact_type="silver_manifest_current",
+            uri=minio_result["manifest_current_uri"],
+            metadata_json={
+                "transform_version": result["settings"]["transform_version"],
+                "manifest_export_uri": minio_result["manifest_export_uri"],
+                "metadata_current_uri": minio_result["metadata_current_uri"],
+                "metadata_export_uri": minio_result["metadata_export_uri"],
+                "current_pointer_uri": minio_result["current_pointer_uri"],
+                "rows_written": result["rows_written"],
+            },
+        )
+        conn.commit()
+
+
+def register_split_artifacts(job_id: str, result: dict) -> None:
+    current_uri = result["output_current_manifest_path"]
+    export_uri = result["output_manifest_path"]
+
+    with get_connection() as conn:
+        create_artifact(
+            conn=conn,
+            job_id=job_id,
+            artifact_type="split_manifest_current",
+            uri=current_uri,
+            metadata_json={
+                "export_uri": export_uri,
+                "rows_total": result["rows_total"],
+                "rows_train": result["rows_train"],
+                "rows_val": result["rows_val"],
+                "rows_test": result["rows_test"],
+                "split_id": result["settings"]["split_id"],
+                "seed": result["settings"]["seed"],
+            },
+        )
+        conn.commit()
+
+
+def run_export_training_dataset_job() -> dict:
     settings = load_training_dataset_settings("conf/spark_training_dataset.demo.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
@@ -249,9 +345,9 @@ def run_export_training_dataset_job() -> None:
                 ),
                 flush=True,
             )
+        return result 
     finally:
         spark.stop()
-
 
 
 def run_worker() -> None:
@@ -277,13 +373,17 @@ def run_worker() -> None:
             print(f"ml-preprocessing processing {job_type} job {job_id}", flush=True)
 
             if job_type == "preprocess":
-                run_preprocess_job()
+                result = run_preprocess_job()
+                register_preprocess_artifacts(job_id=job_id, result=result)
             elif job_type == "transform":
-                run_transform_job()
+                result = run_transform_job()
+                register_transform_artifacts(job_id=job_id, result=result)
             elif job_type == "split":
-                run_split_job()
+                result = run_split_job()
+                register_split_artifacts(job_id=job_id, result=result)
             elif job_type == "export_training_dataset":
-                run_export_training_dataset_job()
+                result = run_export_training_dataset_job()
+                register_training_dataset_artifacts(job_id=job_id, result=result)
             else:
                 time.sleep(SIMULATED_JOB_DURATION_SECONDS)
 

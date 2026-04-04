@@ -13,6 +13,8 @@ from app.config import (
 )
 from app.training_runner import run_train_classifier_job
 
+from orchestration.artifact_repository import create_artifact
+
 
 class ClaimedTrainingJob(TypedDict):
     job_id: str
@@ -119,6 +121,33 @@ def mark_pipeline_job_running(pipeline_job_id: str) -> None:
         conn.commit()
 
 
+def register_model_artifacts(job_id: str, result: dict) -> None:
+    minio_result = result.get("minio")
+    if not minio_result:
+        return
+
+    with get_connection() as conn:
+        create_artifact(
+            conn=conn,
+            job_id=job_id,
+            artifact_type="model_artifacts_current",
+            uri=minio_result["current_uri"],
+            metadata_json={
+                "bucket_name": minio_result["bucket_name"],
+                "current_prefix": minio_result["current_prefix"],
+                "export_uri": minio_result["export_uri"],
+                "rows_total": result["rows_total"],
+                "num_classes_used": result["num_classes_used"],
+                "dataset_current_uri": (
+                    result["dataset_minio"]["current_uri"]
+                    if result.get("dataset_minio")
+                    else None
+                ),
+            },
+        )
+        conn.commit()
+
+
 def sync_pipeline_job_status(pipeline_job_id: str) -> None:
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -176,6 +205,7 @@ def run_worker() -> None:
         try:
             print(f"model-training processing job {job_id}", flush=True)
             result = run_train_classifier_job()
+            register_model_artifacts(job_id, result)
 
             if result.get("dataset_minio"):
                 print(
@@ -205,7 +235,6 @@ def run_worker() -> None:
                     ),
                     flush=True,
                 )
-            
 
             mark_job_done(job_id)
             if pipeline_job_id is not None:
