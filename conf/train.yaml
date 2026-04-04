@@ -1,21 +1,18 @@
-input_dataset_path: data/processed/training_dataset/current
+input_dataset_path: /tmp/training_dataset_current
 seed: 42
 
-# Model/input params
-image_size: [224, 224]
-batch_size: 32
-epochs: 100
+image_size: [128, 128]
+batch_size: 8
+epochs: 2
 learning_rate: 0.001
-shuffle_buffer: 2048
+shuffle_buffer: 64
 num_classes: null
 
-# Optional manual limits (null = auto from row counts)
-steps_per_epoch: null
-validation_steps: null
-early_stopping_patience: 10
+steps_per_epoch: 2
+validation_steps: 1
+early_stopping_patience: 2
 
-# Artifacts
-model_output_dir: models/baseline_cnn
+model_output_dir: /tmp/model_training/baseline_cnn
 best_model_filename: best.keras
 final_model_filename: final.keras
 run_summary_filename: train_run_summary.json

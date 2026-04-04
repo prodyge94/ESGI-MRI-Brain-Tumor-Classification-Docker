@@ -195,17 +195,15 @@ def _run_request_transform_only(
     transform_settings = load_transform_settings("conf/spark_transform.yaml")
     transform_settings["input_manifest_path"] = str(paths["manifest_bronze_path"])
     transform_settings["output_manifest_path"] = str(paths["manifest_silver_path"])
-    transform_settings["output_images_path"] = str(request_dir / "images_silver")
-    transform_settings["versions_registry_path"] = str(
-        request_dir / "transform_versions.parquet"
-    )
+    transform_settings["bucket_name"] = None
+    transform_settings["export_prefix"] = None
+    transform_settings["current_prefix"] = None
     transform_settings["master"] = base_settings.get("master")
     transform_settings["partitions"] = int(metadata.get("transform_partitions", 1))
     transform_settings["shuffle_partitions"] = int(
         metadata.get("transform_shuffle_partitions", 1)
     )
     transform_settings["partition_by"] = []
-    transform_settings["debug_export_enabled"] = False
 
     run_transform(spark, transform_settings)
 

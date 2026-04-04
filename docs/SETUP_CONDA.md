@@ -1,73 +1,79 @@
-# Setup Conda (Spark + Java + TensorFlow)
+# Setup Conda
 
-## 1) Create environment
+Cette documentation concerne uniquement le **développement local**.
+
+Le projet utilise:
+- `docker compose`
+- `MinIO`
+- `PostgreSQL`
+- workers Docker
+
+L'environnement conda sert à:
+- lire et modifier le code localement
+- lancer des vérifications Python
+- travailler avec Spark et TensorFlow hors conteneurs si nécessaire
+
+## 1. Créer l'environnement
 
 ```bash
 scripts/bootstrap_conda.sh
 ```
 
-Default environment name: `mri-brain-tumor`.
+Nom par défaut:
+- `mri-brain-tumor`
 
-Safety behavior: if that env already exists, bootstrap stops and asks for explicit update.
-Bootstrap also forces conda solver `classic` for its own commands to avoid
-local `libmamba` backend compatibility issues.
-
-To update an existing environment:
+Pour mettre à jour un environnement existant:
 
 ```bash
 scripts/bootstrap_conda.sh --update
 ```
 
-To use a dedicated per-user environment:
+Pour utiliser un nom dédié:
 
 ```bash
 scripts/bootstrap_conda.sh --name mri-brain-tumor-alice
 ```
 
-With TensorFlow CUDA extras on Linux:
+Avec les extras GPU TensorFlow sous Linux:
 
 ```bash
 scripts/bootstrap_conda.sh --with-gpu
 ```
 
-## 2) Activate environment
+## 2. Activer l'environnement
 
 ```bash
 conda activate mri-brain-tumor
 ```
 
-Java/PySpark variables are configured automatically on activation via conda hooks:
-
+Les hooks conda du projet configurent automatiquement:
 - `JAVA_HOME=$CONDA_PREFIX`
 - `PYSPARK_PYTHON=$CONDA_PREFIX/bin/python`
 - `PYSPARK_DRIVER_PYTHON=$CONDA_PREFIX/bin/python`
+- `PYTHONPATH=<project_root>/src:$PYTHONPATH`
 
-## 3) Validate setup
+## 3. Vérifier le setup local
 
 ```bash
 python scripts/doctor.py
 ```
 
-## 4) Run jobs with stable paths (recommended)
+## 4. Usage de conda dans ce projet
 
-These wrappers always run from repository root, so relative paths in `conf/*.yaml` are stable.
+L'environnement conda sert pour:
+- le développement local
+- les vérifications Python
+- les outils Spark et TensorFlow installés sur la machine
 
-```bash
-scripts/run_preprocess.sh
-scripts/run_transform.sh
-scripts/run_split.sh
-scripts/run_training_tfrecord.sh
-scripts/run_train.sh
-```
+L'exécution de l'application utilise:
+- le pipeline lit et écrit dans `MinIO`
+- l'orchestration passe par `PostgreSQL`
+- l'inférence légère passe par l'API et le worker Docker
 
-Or run the full pipeline:
+## 5. Si vous voulez seulement exécuter le projet
 
-```bash
-scripts/run_pipeline.sh
-```
-
-Without training:
+Préférez:
 
 ```bash
-scripts/run_pipeline.sh --no-train
+docker compose up --build
 ```

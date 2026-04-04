@@ -224,7 +224,7 @@ def sync_pipeline_job_status(pipeline_job_id: str) -> None:
 
 
 def run_preprocess_job() -> dict:
-    settings = load_settings("conf/spark_preprocess.demo.yaml")
+    settings = load_settings("conf/spark_preprocess.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
     try:
@@ -239,7 +239,7 @@ def run_preprocess_job() -> dict:
 
 
 def run_transform_job() -> dict:
-    settings = load_transform_settings("conf/spark_transform.demo.yaml")
+    settings = load_transform_settings("conf/spark_transform.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
     try:
@@ -254,7 +254,7 @@ def run_transform_job() -> dict:
 
 
 def run_split_job() -> dict:
-    settings = load_split_settings("conf/spark_split.demo.yaml")
+    settings = load_split_settings("conf/spark_split.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
     try:
@@ -321,7 +321,7 @@ def register_split_artifacts(job_id: str, result: dict) -> None:
 
 
 def run_export_training_dataset_job() -> dict:
-    settings = load_training_dataset_settings("conf/spark_training_dataset.demo.yaml")
+    settings = load_training_dataset_settings("conf/spark_training_dataset.yaml")
     spark = build_spark_session(settings["app_name"], settings["master"])
 
     try:
@@ -397,4 +397,3 @@ def run_worker() -> None:
             if pipeline_job_id is not None:
                 sync_pipeline_job_status(pipeline_job_id)
             print(f"ml-preprocessing failed {job_type} job {job_id}: {exc}", flush=True)
-

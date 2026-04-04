@@ -1,0 +1,6 @@
+psycopg[binary]
+tensorflow==2.20.0
+PyYAML
+numpy==1.26.*
+pillow
+minio

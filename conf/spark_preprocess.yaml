@@ -1,14 +1,15 @@
-input_path: data/raw
-output_manifest_path: data/processed/manifest_bronze.parquet
+input_path: s3a://datasets/raw
+output_manifest_path: s3a://datasets/bronze-manifests/current/manifest_bronze.parquet
 app_name: mri-manifest-preprocess
-master: null
+master: local[1]
 
-# Optional tuning
-partitions: 8           # local setting
-shuffle_partitions: 8  # global setting
+partitions: 1
+shuffle_partitions: 1
 
-# Output layout
 partition_by:
   - pathology
   - modality
 sort_within_partitions: true
+
+sample_per_group: 1
+sample_seed: 42

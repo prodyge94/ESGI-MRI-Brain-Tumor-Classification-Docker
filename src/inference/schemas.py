@@ -24,7 +24,5 @@ def prediction_schema() -> T.StructType:
             T.StructField("reconstruction_path", T.StringType(), nullable=True),
             T.StructField("error_map_path", T.StringType(), nullable=True),
             T.StructField("anomaly_overlay_path", T.StringType(), nullable=True),
-            T.StructField("gradcam_path", T.StringType(), nullable=True),
-            T.StructField("gradcam_overlay_path", T.StringType(), nullable=True),
         ]
     )

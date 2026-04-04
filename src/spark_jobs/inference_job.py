@@ -22,7 +22,6 @@ from inference.model_registry import (
 from inference.classification import decode_processed_bytes, predict_classifier
 from inference.anomaly_autoencoder import predict_anomaly
 from inference.artifacts import save_autoencoder_artifacts
-from inference.gradcam import compute_gradcam, save_gradcam_artifacts
 
 _CLASSIFIER_CACHE: dict[str, Any] = {}
 _AUTOENCODER_CACHE: dict[str, Any] = {}
@@ -144,27 +143,12 @@ def _predict_partition(
             "reconstruction_path": None,
             "error_map_path": None,
             "anomaly_overlay_path": None,
-            "gradcam_path": None,
-            "gradcam_overlay_path": None,
         }
 
         if classifier is not None:
             result.update(
                 predict_classifier(classifier, image_array, top_k=settings["top_k"])
             )
-            if "gradcam" in settings["enabled_outputs"] and settings["output_artifacts_path"]:
-                gradcam_paths = save_gradcam_artifacts(
-                    output_artifacts_dir=settings["output_artifacts_path"],
-                    image_id=row["image_id"],
-                    image_array=image_array,
-                    heatmap=compute_gradcam(
-                        classifier,
-                        image_array,
-                        pred_index=result["classifier_pred_idx"],
-                    ),
-                )
-                result["gradcam_path"] = gradcam_paths["gradcam_path"]
-                result["gradcam_overlay_path"] = gradcam_paths["gradcam_overlay_path"]
 
         if autoencoder is not None and threshold_info is not None:
             anomaly = predict_anomaly(

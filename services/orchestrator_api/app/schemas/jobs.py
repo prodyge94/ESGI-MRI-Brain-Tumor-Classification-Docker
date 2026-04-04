@@ -19,6 +19,7 @@ class JobType(str, Enum):
     SPLIT = "split"
     EXPORT_TRAINING_DATASET = "export_training_dataset"
     TRAIN_CLASSIFIER = "train_classifier"
+    PREDICT_IMAGE = "predict_image"
 
 
 
@@ -27,6 +28,7 @@ class JobCreate(BaseModel):
     status: JobStatus
     message: str
     pipeline_job_id: str | None = None
+    payload_json: dict | None = None
 
 
 class Job(BaseModel):

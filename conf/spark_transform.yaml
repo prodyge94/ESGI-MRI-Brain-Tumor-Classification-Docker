@@ -1,13 +1,13 @@
-input_manifest_path: data/processed/manifest_bronze.parquet
-output_images_path: data/processed/images_silver
-output_manifest_path: data/processed/manifest_silver.parquet
-versions_registry_path: data/processed/transform_versions.parquet
+input_manifest_path: s3a://datasets/bronze-manifests/current/manifest_bronze.parquet
+raw_root_path: s3a://datasets/raw
+bucket_name: datasets
+export_prefix: null
+current_prefix: silver-manifests/current
 
 app_name: mri-transform
-master: local[1]
+master: local[4]
 
-# resize config
-target_size: [224, 224]
+target_size: [96, 96]
 resize_strategy: keep_aspect_pad
 transform_version: v1
 
@@ -16,11 +16,9 @@ foreground_mask_enabled: true
 intensity_normalization_enabled: true
 foreground_threshold: 12
 
-# spark tuning
 partitions: 1
 shuffle_partitions: 1
 
-# output manifest partitioning
 partition_by:
   - pathology
   - modality

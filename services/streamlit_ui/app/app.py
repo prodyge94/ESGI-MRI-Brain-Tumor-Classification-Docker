@@ -1,10 +1,12 @@
 import os
 import time
 from collections import Counter
+from io import BytesIO
 
 import pandas as pd
 import requests
 import streamlit as st
+from PIL import Image
 
 
 API_URL = os.getenv("ORCHESTRATOR_API_URL", "http://orchestrator-api:8000")
@@ -57,6 +59,29 @@ def post_job(path: str, success_message: str, error_message: str) -> None:
 
 def fetch_jobs() -> list[dict]:
     response = requests.get(f"{API_URL}/jobs", timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+def submit_predict_image(uploaded_file) -> dict:
+    files = {
+        "file": (
+            uploaded_file.name,
+            uploaded_file.getvalue(),
+            uploaded_file.type or "application/octet-stream",
+        )
+    }
+    response = requests.post(
+        f"{API_URL}/inference/predict-image",
+        files=files,
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def fetch_prediction_status(request_id: str) -> dict:
+    response = requests.get(f"{API_URL}/inference/{request_id}", timeout=10)
     response.raise_for_status()
     return response.json()
 
@@ -184,7 +209,354 @@ def paginate_jobs(
     return jobs[start_index:end_index], safe_page, total_pages
 
 
-st.set_page_config(page_title="MRI Docker Platform", layout="wide")
+def render_prediction_status_badge(status: str | None) -> None:
+    normalized_status = (status or "unknown").lower()
+    if normalized_status == "done":
+        st.success("Prediction completed")
+    elif normalized_status == "failed":
+        st.error("Prediction failed")
+    elif normalized_status in {"pending", "running"}:
+        st.info("Prediction in progress")
+    else:
+        st.warning(f"Prediction status: {normalized_status}")
+
+
+def render_prediction_result(prediction_status: dict | None) -> None:
+    if not prediction_status:
+        st.info("No prediction request submitted yet.")
+        return
+
+    request_id = prediction_status.get("request_id") or "-"
+    status = prediction_status.get("status")
+    result = prediction_status.get("result") or {}
+
+    st.markdown("**Prediction result**")
+    st.caption(f"Request ID: `{request_id}`")
+    render_prediction_status_badge(status)
+
+    if status == "failed":
+        st.warning(
+            "The prediction request failed. Open the technical details below if you need to inspect the payload."
+        )
+        with st.expander("Technical details"):
+            st.json(prediction_status)
+        return
+
+    if not result:
+        st.caption("The worker has not produced a final result yet.")
+        with st.expander("Technical details"):
+            st.json(prediction_status)
+        return
+
+    predicted_label = result.get("predicted_label") or "Unknown"
+    confidence = result.get("confidence")
+    topk = result.get("topk") or []
+
+    hero_col1, hero_col2 = st.columns([2, 1])
+    with hero_col1:
+        st.metric("Predicted tumor type", predicted_label)
+    with hero_col2:
+        st.metric(
+            "Confidence",
+            "-" if confidence is None else f"{confidence:.2%}",
+        )
+
+    if topk:
+        topk_df = pd.DataFrame(topk).rename(
+            columns={
+                "label_name": "Tumor type",
+                "probability": "Probability",
+                "label_idx": "Label ID",
+            }
+        )
+        if "Probability" in topk_df.columns:
+            topk_df["Probability"] = topk_df["Probability"].map(lambda value: f"{value:.2%}")
+
+        st.markdown("**Top predictions**")
+        st.dataframe(topk_df, width="stretch", hide_index=True)
+
+    with st.expander("Technical details"):
+        st.json(prediction_status)
+
+
+def render_system_section(*, include_job_refresh: bool) -> None:
+    st.subheader("System")
+    st.write(f"Configured API URL: `{API_URL}`")
+
+    column_widths = [1, 1] if include_job_refresh else [1]
+    controls = st.columns(column_widths)
+
+    with controls[0]:
+        if st.button("Check API health", width="stretch"):
+            try:
+                response = requests.get(f"{API_URL}/health", timeout=5)
+                response.raise_for_status()
+
+                st.success("API is reachable")
+                st.json(response.json())
+            except requests.RequestException as exc:
+                st.error("API request failed")
+                st.code(str(exc))
+
+    if include_job_refresh:
+        with controls[1]:
+            if st.button("Refresh job monitor", width="stretch"):
+                load_jobs_into_state()
+
+    st.divider()
+
+
+def render_jobs_screen() -> None:
+    st.title("MRI Jobs Orchestration")
+    render_system_section(include_job_refresh=True)
+
+    st.subheader("Pipeline Jobs")
+    st.caption("Higher-level entrypoints for orchestration scenarios.")
+
+    pipeline_col1, pipeline_col2 = st.columns(2)
+
+    with pipeline_col1:
+        if st.button("Run ML preprocessing pipeline", width="stretch"):
+            post_job(
+                "/jobs/ml-preprocessing",
+                "ML preprocessing pipeline job created",
+                "ML preprocessing pipeline job creation failed",
+            )
+
+    with pipeline_col2:
+        if st.button("Run model training pipeline", width="stretch"):
+            post_job(
+                "/jobs/model-training",
+                "Model training pipeline job created",
+                "Model training pipeline job creation failed",
+            )
+
+    st.divider()
+
+    st.subheader("Unit Jobs")
+
+    unit_col1, unit_col2, unit_col3 = st.columns(3)
+
+    with unit_col1:
+        if st.button("Run preprocess", width="stretch"):
+            post_job(
+                "/jobs/preprocess",
+                "Preprocess job created",
+                "Preprocess job creation failed",
+            )
+
+        if st.button("Run split", width="stretch"):
+            post_job(
+                "/jobs/split",
+                "Split job created",
+                "Split job creation failed",
+            )
+
+    with unit_col2:
+        if st.button("Run transform", width="stretch"):
+            post_job(
+                "/jobs/transform",
+                "Transform job created",
+                "Transform job creation failed",
+            )
+
+        if st.button("Run training dataset export", width="stretch"):
+            post_job(
+                "/jobs/export-training-dataset",
+                "Training dataset export job created",
+                "Training dataset export job creation failed",
+            )
+
+    with unit_col3:
+        if st.button("Run train classifier", width="stretch"):
+            post_job(
+                "/jobs/train-classifier",
+                "Train classifier job created",
+                "Train classifier job creation failed",
+            )
+
+        if st.button("Run test job", width="stretch"):
+            post_job(
+                "/jobs/test",
+                "Test job created",
+                "Test job creation failed",
+            )
+
+    st.divider()
+
+    st.subheader("Job Monitor")
+
+    monitor_controls_col1, monitor_controls_col2 = st.columns([1, 1])
+
+    with monitor_controls_col1:
+        auto_refresh_enabled = st.checkbox(
+            "Auto-refresh job monitor",
+            value=True,
+        )
+
+    with monitor_controls_col2:
+        st.caption("Refresh interval: 3 seconds")
+
+    if auto_refresh_enabled:
+        load_jobs_into_state(show_feedback=False)
+
+    jobs = st.session_state.get("jobs", [])
+    pipeline_children_count = build_pipeline_children_count(jobs)
+    status_counts = Counter(job["status"] for job in jobs)
+
+    metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
+    metric_col1.metric("Total jobs", len(jobs))
+    metric_col2.metric("Running", status_counts.get("running", 0))
+    metric_col3.metric("Pending", status_counts.get("pending", 0))
+    metric_col4.metric("Failed", status_counts.get("failed", 0))
+    metric_col5.metric("Done", status_counts.get("done", 0))
+
+    monitor_col1, monitor_col2 = st.columns(2)
+
+    with monitor_col1:
+        render_job_table(
+            "Pipeline Job History",
+            jobs_by_types(jobs, PIPELINE_JOB_TYPES),
+            "No pipeline jobs have been created yet.",
+            pipeline_children_count=pipeline_children_count,
+        )
+
+    with monitor_col2:
+        render_job_table(
+            "Unit Job History",
+            jobs_by_types(jobs, UNIT_JOB_TYPES),
+            "No unit jobs have been created yet.",
+            pipeline_children_count=pipeline_children_count,
+            include_pipeline_context=True,
+        )
+
+    st.markdown("**Latest activity**")
+    if jobs:
+        all_jobs_sorted = sorted(jobs, key=lambda job: int(job["job_id"]), reverse=True)
+
+        history_controls_col1, history_controls_col2, history_controls_col3 = st.columns(
+            [1, 1, 2]
+        )
+
+        with history_controls_col1:
+            page_size = st.selectbox(
+                "Jobs per page",
+                options=[10, 15, 20, 30],
+                index=0,
+            )
+
+        paginated_jobs, safe_page, total_pages = paginate_jobs(
+            all_jobs_sorted,
+            st.session_state["job_history_page"],
+            page_size,
+        )
+        st.session_state["job_history_page"] = safe_page
+
+        with history_controls_col2:
+            st.markdown(
+                f"<div style='padding-top: 2rem;'>Page {safe_page} / {total_pages}</div>",
+                unsafe_allow_html=True,
+            )
+
+        with history_controls_col3:
+            nav_col1, nav_col2 = st.columns(2)
+            with nav_col1:
+                if st.button(
+                    "Previous page",
+                    width="stretch",
+                    disabled=st.session_state["job_history_page"] <= 1,
+                ):
+                    st.session_state["job_history_page"] -= 1
+                    st.rerun()
+            with nav_col2:
+                if st.button(
+                    "Next page",
+                    width="stretch",
+                    disabled=st.session_state["job_history_page"] >= total_pages,
+                ):
+                    st.session_state["job_history_page"] += 1
+                    st.rerun()
+
+        latest_dataframe = format_jobs_for_dataframe(
+            paginated_jobs,
+            pipeline_children_count=pipeline_children_count,
+            include_pipeline_context=True,
+        )
+        st.dataframe(
+            style_jobs_dataframe(latest_dataframe),
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        st.info("No jobs available yet.")
+
+    st.divider()
+
+    if auto_refresh_enabled:
+        time.sleep(3)
+        st.rerun()
+
+
+def render_prediction_screen() -> None:
+    st.title("MRI Image Prediction")
+
+    st.subheader("Image Prediction")
+    st.caption(
+        "Upload a single MRI image to get a user-friendly classification result. "
+    )
+
+    prediction_col1, prediction_col2 = st.columns([1, 1])
+
+    with prediction_col1:
+        uploaded_prediction_file = st.file_uploader(
+            "MRI image file",
+            type=["png", "jpg", "jpeg"],
+            key="prediction_upload",
+        )
+
+        if uploaded_prediction_file is not None:
+            try:
+                preview_image = Image.open(uploaded_prediction_file)
+                st.image(preview_image, caption=uploaded_prediction_file.name, width=320)
+                uploaded_prediction_file.seek(0)
+            except Exception:
+                st.info(f"Selected file: `{uploaded_prediction_file.name}`")
+
+        if st.button("Run image prediction", width="stretch"):
+            if uploaded_prediction_file is None:
+                st.warning("Select an image before starting a prediction.")
+            else:
+                try:
+                    st.session_state["latest_prediction_image_bytes"] = uploaded_prediction_file.getvalue()
+                    st.session_state["latest_prediction_image_name"] = uploaded_prediction_file.name
+                    submission = submit_predict_image(uploaded_prediction_file)
+                    st.session_state["latest_prediction_request_id"] = submission["request_id"]
+                    st.session_state["latest_prediction_status"] = submission
+                    st.success("Prediction job created")
+                except requests.RequestException as exc:
+                    st.error("Prediction job creation failed")
+                    st.code(str(exc))
+
+    with prediction_col2:
+        request_id = st.session_state.get("latest_prediction_request_id")
+        if request_id:
+            try:
+                prediction_status = fetch_prediction_status(request_id)
+                st.session_state["latest_prediction_status"] = prediction_status
+            except requests.RequestException as exc:
+                st.error("Prediction status refresh failed")
+                st.code(str(exc))
+                prediction_status = st.session_state.get("latest_prediction_status")
+
+            render_prediction_result(prediction_status)
+            if prediction_status and prediction_status.get("status") in {"pending", "running"}:
+                time.sleep(2)
+                st.rerun()
+        else:
+            st.info("No prediction request submitted yet.")
+
+
+st.set_page_config(page_title="Brain Tumor MRI Classification", layout="wide")
 
 if "jobs" not in st.session_state:
     st.session_state["jobs"] = []
@@ -193,212 +565,27 @@ if "jobs" not in st.session_state:
 if "job_history_page" not in st.session_state:
     st.session_state["job_history_page"] = 1
 
-st.title("MRI Jobs Orchestration")
+if "latest_prediction_request_id" not in st.session_state:
+    st.session_state["latest_prediction_request_id"] = None
 
-st.subheader("System")
-st.write(f"Configured API URL: `{API_URL}`")
+if "latest_prediction_status" not in st.session_state:
+    st.session_state["latest_prediction_status"] = None
 
-system_col1, system_col2 = st.columns([1, 1])
+if "latest_prediction_image_bytes" not in st.session_state:
+    st.session_state["latest_prediction_image_bytes"] = None
 
-with system_col1:
-    if st.button("Check API health", width="stretch"):
-        try:
-            response = requests.get(f"{API_URL}/health", timeout=5)
-            response.raise_for_status()
+if "latest_prediction_image_name" not in st.session_state:
+    st.session_state["latest_prediction_image_name"] = None
 
-            st.success("API is reachable")
-            st.json(response.json())
-        except requests.RequestException as exc:
-            st.error("API request failed")
-            st.code(str(exc))
-
-with system_col2:
-    if st.button("Refresh job monitor", width="stretch"):
-        load_jobs_into_state()
-
-st.divider()
-
-st.subheader("Pipeline Jobs")
-st.caption("Higher-level entrypoints for orchestration scenarios.")
-
-pipeline_col1, pipeline_col2 = st.columns(2)
-
-with pipeline_col1:
-    if st.button("Run ML preprocessing pipeline", width="stretch"):
-        post_job(
-            "/jobs/ml-preprocessing",
-            "ML preprocessing pipeline job created",
-            "ML preprocessing pipeline job creation failed",
-        )
-
-with pipeline_col2:
-    if st.button("Run model training pipeline", width="stretch"):
-        post_job(
-            "/jobs/model-training",
-            "Model training pipeline job created",
-            "Model training pipeline job creation failed",
-        )
-
-st.divider()
-
-st.subheader("Unit Jobs")
-st.caption("Low-level jobs for debugging, isolated runs, and technical demonstrations.")
-
-unit_col1, unit_col2, unit_col3 = st.columns(3)
-
-with unit_col1:
-    if st.button("Run preprocess", width="stretch"):
-        post_job(
-            "/jobs/preprocess",
-            "Preprocess job created",
-            "Preprocess job creation failed",
-        )
-
-    if st.button("Run split", width="stretch"):
-        post_job(
-            "/jobs/split",
-            "Split job created",
-            "Split job creation failed",
-        )
-
-with unit_col2:
-    if st.button("Run transform", width="stretch"):
-        post_job(
-            "/jobs/transform",
-            "Transform job created",
-            "Transform job creation failed",
-        )
-
-    if st.button("Run training dataset export", width="stretch"):
-        post_job(
-            "/jobs/export-training-dataset",
-            "Training dataset export job created",
-            "Training dataset export job creation failed",
-        )
-
-with unit_col3:
-    if st.button("Run train classifier", width="stretch"):
-        post_job(
-            "/jobs/train-classifier",
-            "Train classifier job created",
-            "Train classifier job creation failed",
-        )
-
-    if st.button("Run test job", width="stretch"):
-        post_job(
-            "/jobs/test",
-            "Test job created",
-            "Test job creation failed",
-        )
-
-st.divider()
-
-st.subheader("Job Monitor")
-
-monitor_controls_col1, monitor_controls_col2 = st.columns([1, 1])
-
-with monitor_controls_col1:
-    auto_refresh_enabled = st.checkbox(
-        "Auto-refresh job monitor",
-        value=True,
+with st.sidebar:
+    st.title("Navigation")
+    current_view = st.radio(
+        "Screen",
+        options=["Jobs", "Prediction"],
+        index=0,
     )
 
-with monitor_controls_col2:
-    st.caption("Refresh interval: 3 seconds")
-
-if auto_refresh_enabled:
-    load_jobs_into_state(show_feedback=False)
-
-jobs = st.session_state.get("jobs", [])
-pipeline_children_count = build_pipeline_children_count(jobs)
-status_counts = Counter(job["status"] for job in jobs)
-
-metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
-metric_col1.metric("Total jobs", len(jobs))
-metric_col2.metric("Running", status_counts.get("running", 0))
-metric_col3.metric("Pending", status_counts.get("pending", 0))
-metric_col4.metric("Failed", status_counts.get("failed", 0))
-metric_col5.metric("Done", status_counts.get("done", 0))
-
-monitor_col1, monitor_col2 = st.columns(2)
-
-with monitor_col1:
-    render_job_table(
-        "Pipeline Job History",
-        jobs_by_types(jobs, PIPELINE_JOB_TYPES),
-        "No pipeline jobs have been created yet.",
-        pipeline_children_count=pipeline_children_count,
-    )
-
-with monitor_col2:
-    render_job_table(
-        "Unit Job History",
-        jobs_by_types(jobs, UNIT_JOB_TYPES),
-        "No unit jobs have been created yet.",
-        pipeline_children_count=pipeline_children_count,
-        include_pipeline_context=True,
-    )
-
-st.markdown("**Latest activity**")
-if jobs:
-    all_jobs_sorted = sorted(jobs, key=lambda job: int(job["job_id"]), reverse=True)
-
-    history_controls_col1, history_controls_col2, history_controls_col3 = st.columns([1, 1, 2])
-
-    with history_controls_col1:
-        page_size = st.selectbox(
-            "Jobs per page",
-            options=[10, 15, 20, 30],
-            index=0,
-        )
-
-    paginated_jobs, safe_page, total_pages = paginate_jobs(
-        all_jobs_sorted,
-        st.session_state["job_history_page"],
-        page_size,
-    )
-    st.session_state["job_history_page"] = safe_page
-
-    with history_controls_col2:
-        st.markdown(
-            f"<div style='padding-top: 2rem;'>Page {safe_page} / {total_pages}</div>",
-            unsafe_allow_html=True,
-        )
-
-    with history_controls_col3:
-        nav_col1, nav_col2 = st.columns(2)
-        with nav_col1:
-            if st.button(
-                "Previous page",
-                width="stretch",
-                disabled=st.session_state["job_history_page"] <= 1,
-            ):
-                st.session_state["job_history_page"] -= 1
-                st.rerun()
-        with nav_col2:
-            if st.button(
-                "Next page",
-                width="stretch",
-                disabled=st.session_state["job_history_page"] >= total_pages,
-            ):
-                st.session_state["job_history_page"] += 1
-                st.rerun()
-
-    latest_dataframe = format_jobs_for_dataframe(
-        paginated_jobs,
-        pipeline_children_count=pipeline_children_count,
-        include_pipeline_context=True,
-    )
-    st.dataframe(
-        style_jobs_dataframe(latest_dataframe),
-        width="stretch",
-        hide_index=True,
-    )
+if current_view == "Jobs":
+    render_jobs_screen()
 else:
-    st.info("No jobs available yet.")
-
-st.divider()
-
-if auto_refresh_enabled:
-    time.sleep(3)
-    st.rerun()
+    render_prediction_screen()

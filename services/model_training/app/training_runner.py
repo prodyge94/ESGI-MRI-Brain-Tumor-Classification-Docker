@@ -64,7 +64,7 @@ def _load_training_dataset_from_minio() -> dict:
 
 
 def run_train_classifier_job() -> dict:
-    settings = load_settings("conf/train.demo.yaml")
+    settings = load_settings("conf/train.yaml")
 
     dataset_minio = _load_training_dataset_from_minio()
     settings["input_dataset_path"] = dataset_minio["local_cache_dir"]
