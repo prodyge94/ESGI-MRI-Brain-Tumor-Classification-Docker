@@ -306,12 +306,20 @@ def register_split_artifacts(job_id: str, result: dict) -> None:
             uri=current_uri,
             metadata_json={
                 "export_uri": export_uri,
+                "input_manifest_path": result["settings"]["input_manifest_path"],
+                "output_splits_path": result["settings"]["output_splits_path"],
                 "rows_total": result["rows_total"],
                 "rows_train": result["rows_train"],
                 "rows_val": result["rows_val"],
                 "rows_test": result["rows_test"],
                 "split_id": result["settings"]["split_id"],
                 "seed": result["settings"]["seed"],
+                "train_ratio": result["settings"]["train_ratio"],
+                "val_ratio": result["settings"]["val_ratio"],
+                "test_ratio": result["settings"]["test_ratio"],
+                "partition_by": result["settings"]["partition_by"],
+                "partitions": result["settings"]["partitions"],
+                "shuffle_partitions": result["settings"]["shuffle_partitions"],
             },
         )
         conn.commit()

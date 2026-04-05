@@ -112,7 +112,8 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "input_manifest_path": config.get(
-            "input_manifest_path", "data/processed/manifest_bronze.parquet"
+            "input_manifest_path",
+            "s3a://datasets/bronze-manifests/current/manifest_bronze.parquet",
         ),
         "raw_root_path": str(config.get(
             "raw_root_path", "s3a://datasets/raw")

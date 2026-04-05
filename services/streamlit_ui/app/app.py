@@ -171,13 +171,18 @@ def _parse_iso_datetime(value: str | None) -> datetime | None:
 
 def format_job_duration(job: dict) -> str:
     created_at = _parse_iso_datetime(job.get("created_at"))
-    started_at = _parse_iso_datetime(job.get("started_at")) or created_at
+    started_at = _parse_iso_datetime(job.get("started_at"))
     finished_at = _parse_iso_datetime(job.get("finished_at"))
+    status = str(job.get("status", "")).lower()
 
+    if status == "pending":
+        return "Queued"
+
+    if started_at is None:
+        started_at = created_at
     if started_at is None:
         return "-"
 
-    status = str(job.get("status", "")).lower()
     if status in {"done", "failed"}:
         end_at = finished_at or started_at or created_at
     else:
@@ -215,7 +220,11 @@ def format_jobs_for_dataframe(
         }
 
         if job["job_type"] in PIPELINE_JOB_TYPES:
-            row["Queued Unit Jobs"] = pipeline_children_count.get(job["job_id"], 0)
+            row["Queued Unit Jobs"] = str(
+                int(pipeline_children_count.get(job["job_id"], 0))
+            )
+        elif include_pipeline_context:
+            row["Queued Unit Jobs"] = "-"
 
         if include_pipeline_context:
             row["Pipeline Job ID"] = job.get("pipeline_job_id") or "-"
@@ -766,15 +775,20 @@ if "latest_batch_raw_bucket_name" not in st.session_state:
 if "latest_batch_raw_prefix" not in st.session_state:
     st.session_state["latest_batch_raw_prefix"] = "raw"
 
+if "current_view" not in st.session_state:
+    st.session_state["current_view"] = "Jobs"
+
 with st.sidebar:
     st.title("Navigation")
     current_view = st.radio(
         "Screen",
         options=["Jobs", "Prediction"],
-        index=0,
+        key="current_view",
     )
 
-if current_view == "Jobs":
-    render_jobs_screen()
-else:
-    render_prediction_screen()
+view_placeholder = st.empty()
+with view_placeholder.container():
+    if current_view == "Jobs":
+        render_jobs_screen()
+    else:
+        render_prediction_screen()

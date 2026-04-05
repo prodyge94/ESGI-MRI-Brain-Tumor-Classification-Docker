@@ -41,9 +41,10 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
     partition_by = parse_partition_columns(config.get("partition_by", ["pathology", "modality"]))
 
     return {
-        "input_path": config.get("input_path", "data/raw"),
+        "input_path": config.get("input_path", "s3a://datasets/raw"),
         "output_manifest_path": config.get(
-            "output_manifest_path", "data/processed/manifest_bronze.parquet"
+            "output_manifest_path",
+            "s3a://datasets/bronze-manifests/current/manifest_bronze.parquet",
         ),
         "sample_per_group": as_positive_int_or_none(
             config.get("sample_per_group"), "sample_per_group"

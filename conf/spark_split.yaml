@@ -3,7 +3,6 @@ input_manifest_path: s3a://datasets/silver-manifests/current/manifest_silver.par
 output_splits_path: s3a://datasets/splits
 output_manifest_path: null
 current_output_manifest_path: s3a://datasets/splits/current/training_manifest.parquet
-split_versions_registry_path: data/runtime/split_versions.parquet
 
 app_name: mri-split
 master: local[4]

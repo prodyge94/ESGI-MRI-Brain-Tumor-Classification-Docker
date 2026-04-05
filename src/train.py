@@ -47,13 +47,7 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "input_dataset_path": str(
-            config.get(
-                "input_dataset_path",
-                config.get(
-                    "input_tfrecord_path",
-                    "data/processed/training_dataset/current",
-                ),
-            )
+            config.get("input_dataset_path", "/tmp/training_dataset_current")
         ),
         "seed": as_positive_int(config.get("seed", 42), "seed"),
         "image_height": image_height,

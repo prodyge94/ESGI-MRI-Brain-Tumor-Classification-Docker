@@ -5,10 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-from pyspark.sql import DataFrame, SparkSession, functions as F, types as T
+from pyspark.sql import DataFrame, SparkSession, functions as F
 
 from spark_jobs.config_utils import (
     as_int,
@@ -81,7 +80,9 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         split_id = f"split_seed{seed}_r{_ratio_tag(train_ratio, val_ratio, test_ratio)}_{timestamp}"
 
-    output_splits_path = str(config.get("output_splits_path", "data/processed/splits")).rstrip("/")
+    output_splits_path = str(
+        config.get("output_splits_path", "s3a://datasets/splits")
+    ).rstrip("/")
 
     output_manifest_path = config.get("output_manifest_path")
     if output_manifest_path:
@@ -100,17 +101,14 @@ def _resolve_settings(config: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "input_manifest_path": str(
-            config.get("input_manifest_path", "data/processed/manifest_silver.parquet")
+            config.get(
+                "input_manifest_path",
+                "s3a://datasets/silver-manifests/current/manifest_silver.parquet",
+            )
         ),
         "output_splits_path": output_splits_path,
         "output_manifest_path": output_manifest_path,
         "current_output_manifest_path": current_output_manifest_path,
-        "split_versions_registry_path": str(
-            config.get(
-                "split_versions_registry_path",
-                "data/processed/split_versions.parquet",
-            )
-        ),
         "app_name": str(config.get("app_name", "mri-split")),
         "master": config.get("master"),
         "partitions": as_positive_int_or_none(config.get("partitions"), "partitions"),
@@ -166,71 +164,6 @@ def _build_split_df(manifest_df: DataFrame, settings: dict[str, Any]) -> DataFra
     )
 
 
-def _registry_schema() -> T.StructType:
-    return T.StructType(
-        [
-            T.StructField("split_id", T.StringType(), nullable=False),
-            T.StructField("generated_at_utc", T.StringType(), nullable=False),
-            T.StructField("seed", T.IntegerType(), nullable=False),
-            T.StructField("train_ratio", T.DoubleType(), nullable=False),
-            T.StructField("val_ratio", T.DoubleType(), nullable=False),
-            T.StructField("test_ratio", T.DoubleType(), nullable=False),
-            T.StructField("rows_total", T.LongType(), nullable=False),
-            T.StructField("rows_train", T.LongType(), nullable=False),
-            T.StructField("rows_val", T.LongType(), nullable=False),
-            T.StructField("rows_test", T.LongType(), nullable=False),
-            T.StructField("input_manifest_path", T.StringType(), nullable=False),
-            T.StructField("output_manifest_path", T.StringType(), nullable=False),
-            T.StructField("output_splits_path", T.StringType(), nullable=False),
-            T.StructField("partition_by", T.StringType(), nullable=False),
-            T.StructField("partitions", T.IntegerType(), nullable=True),
-            T.StructField("shuffle_partitions", T.IntegerType(), nullable=True),
-        ]
-    )
-
-
-def _upsert_split_registry(
-    spark: SparkSession,
-    settings: dict[str, Any],
-    split_counts: dict[str, int],
-) -> str:
-
-    rows_total = int(
-        split_counts.get("train", 0) 
-        + split_counts.get("val", 0) 
-        + split_counts.get("test", 0)
-    )
-    new_row = (
-        settings["split_id"],
-        datetime.now(timezone.utc).isoformat(),
-        settings["seed"],
-        float(settings["train_ratio"]),
-        float(settings["val_ratio"]),
-        float(settings["test_ratio"]),
-        rows_total,
-        int(split_counts.get("train", 0)),
-        int(split_counts.get("val", 0)),
-        int(split_counts.get("test", 0)),
-        settings["input_manifest_path"],
-        settings["output_manifest_path"],
-        settings["output_splits_path"],
-        ",".join(settings["partition_by"]),
-        settings["partitions"],
-        settings["shuffle_partitions"],
-    )
-
-    registry_path = settings["split_versions_registry_path"]
-    
-    (
-        spark.createDataFrame([new_row], schema=_registry_schema())
-        .write.mode("append")
-        .parquet(registry_path)
-    )
-
-    return registry_path
-
-
-
 def run_split(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
     """Run split pipeline from normalized or partial settings."""
     resolved_settings = _resolve_settings(settings)
@@ -264,7 +197,6 @@ def run_split(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
 
     split_counts_rows = split_df.groupBy("split").count().collect()
     split_counts = {row["split"]: int(row["count"]) for row in split_counts_rows}
-    registry_path = _upsert_split_registry(spark, resolved_settings, split_counts)
 
     return {
         "settings": resolved_settings,
@@ -278,7 +210,6 @@ def run_split(spark: SparkSession, settings: dict[str, Any]) -> dict[str, Any]:
         "rows_test": int(split_counts.get("test", 0)),
         "output_manifest_path": resolved_settings["output_manifest_path"],
         "output_current_manifest_path": resolved_settings["current_output_manifest_path"],
-        "output_registry_path": registry_path,
     }
 
 
@@ -298,7 +229,6 @@ def main() -> None:
     print(f"[split_job] rows test: {result['rows_test']}")
     print(f"[split_job] output manifest: {result['output_manifest_path']}")
     print(f"[split_job] output current manifest: {result['output_current_manifest_path']}")
-    print(f"[split_job] output registry: {result['output_registry_path']}")
 
     spark.stop()
 

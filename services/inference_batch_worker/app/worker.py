@@ -223,8 +223,6 @@ def _run_manifest_batch_job(
     settings["output_predictions_path"] = _s3_to_s3a(
         build_s3_uri(output_bucket_name, f"{output_prefix}/predictions.parquet")
     )
-    settings["output_artifacts_path"] = None
-    settings["write_visual_artifacts"] = False
     settings["app_name"] = f"mri-batch-inference-{request_id}"
 
     spark = build_spark_session(settings["app_name"], settings["master"])
@@ -279,8 +277,6 @@ def _run_raw_prefix_batch_job(
     inference_settings["output_predictions_path"] = _s3_to_s3a(
         build_s3_uri(output_bucket_name, f"{output_prefix}/predictions.parquet")
     )
-    inference_settings["output_artifacts_path"] = None
-    inference_settings["write_visual_artifacts"] = False
     inference_settings["app_name"] = f"mri-batch-inference-{request_id}"
 
     transform_settings = load_transform_settings("conf/spark_transform.yaml")

@@ -105,7 +105,6 @@ def main() -> int:
         project_root / "conf" / "spark_preprocess.yaml",
         project_root / "conf" / "spark_transform.yaml",
         project_root / "conf" / "spark_split.yaml",
-        project_root / "conf" / "spark_training_tfrecord.yaml",
         project_root / "conf" / "train.yaml",
     ]
 

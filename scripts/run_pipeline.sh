@@ -13,17 +13,13 @@ Runs:
   1) preprocess
   2) transform
   3) split
-  4) training_tfrecord
-  5) train (unless --no-train)
-  6) train_anomaly (unless --no-train)
+  4) train (unless --no-train)
 
 Environment overrides:
   PREPROCESS_CONFIG
   TRANSFORM_CONFIG
   SPLIT_CONFIG
-  TFRECORD_CONFIG
   TRAIN_CONFIG
-  TRAIN_ANOMALY_CONFIG
 USAGE
 }
 
@@ -48,11 +44,7 @@ done
 "${script_dir}/run_preprocess.sh" "${PREPROCESS_CONFIG:-conf/spark_preprocess.yaml}"
 "${script_dir}/run_transform.sh" "${TRANSFORM_CONFIG:-conf/spark_transform.yaml}"
 "${script_dir}/run_split.sh" "${SPLIT_CONFIG:-conf/spark_split.yaml}"
-"${script_dir}/run_training_tfrecord.sh" "${TFRECORD_CONFIG:-conf/spark_training_tfrecord.yaml}"
 
 if [[ "${run_train}" == "1" ]]; then
   "${script_dir}/run_train.sh" "${TRAIN_CONFIG:-conf/train.yaml}"
-  "${script_dir}/run_train_anomaly.sh" "${TRAIN_ANOMALY_CONFIG:-conf/train_anomaly.yaml}"
 fi
-
-"${script_dir}/run_inference_worker.sh" "${INFERENCE_WORKER_CONFIG:-conf/spark_inference.yaml}"

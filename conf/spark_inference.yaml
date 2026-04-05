@@ -1,21 +1,16 @@
 input_manifest_path: s3a://datasets/silver-manifests/current/manifest_silver.parquet
 output_predictions_path: /tmp/inference_results/current/predictions.parquet
-output_artifacts_path: /tmp/inference_results/current/artifacts
 
 app_name: mri-inference 
 master: local[1] 
 
 models:
   classifier_model_path: s3://models/classifier-models/current/best.keras
-  autoencoder_model_path: models/anomaly_autoencoder/best_autoencoder.keras 
-  autoencoder_threshold_path: models/anomaly_autoencoder/anomaly_threshold.json 
 
 enabled_outputs:
   - classification
 
-write_visual_artifacts: true 
 top_k: 5 
-threshold_mode: strict 
 
 partitions: 1
 partition_by: []
