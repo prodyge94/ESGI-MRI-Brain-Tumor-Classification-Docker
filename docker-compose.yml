@@ -119,6 +119,20 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  inference-batch-worker:
+    build:
+      context: .
+      dockerfile: services/inference_batch_worker/Dockerfile
+    container_name: mri-inference-batch-worker
+    env_file:
+      - infra/env/inference_batch.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 
   streamlit-ui:
     build:

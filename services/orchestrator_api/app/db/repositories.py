@@ -46,7 +46,7 @@ def list_jobs() -> list[Job]:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, job_type, status, payload_json
+                SELECT id, job_type, status, payload_json, created_at
                 FROM jobs
                 ORDER BY id ASC
                 """
@@ -56,15 +56,23 @@ def list_jobs() -> list[Job]:
     jobs: list[Job] = []
 
     for row in rows:
-        job_id, job_type, status, payload_json = row
+        job_id, job_type, status, payload_json, created_at = row
         message = ""
         pipeline_job_id = None
+        started_at = None
+        finished_at = None
 
         if isinstance(payload_json, dict):
             message = str(payload_json.get("message", ""))
             raw_pipeline_job_id = payload_json.get("pipeline_job_id")
             if raw_pipeline_job_id is not None:
                 pipeline_job_id = str(raw_pipeline_job_id)
+            raw_started_at = payload_json.get("started_at")
+            if raw_started_at is not None:
+                started_at = str(raw_started_at)
+            raw_finished_at = payload_json.get("finished_at")
+            if raw_finished_at is not None:
+                finished_at = str(raw_finished_at)
 
         jobs.append(
             Job(
@@ -73,6 +81,9 @@ def list_jobs() -> list[Job]:
                 status=status,
                 message=message,
                 pipeline_job_id=pipeline_job_id,
+                created_at=created_at.isoformat() if created_at is not None else None,
+                started_at=started_at,
+                finished_at=finished_at,
             )
         )
 
@@ -92,6 +103,34 @@ def get_predict_image_job(request_id: str) -> dict[str, Any] | None:
                 LIMIT 1
                 """,
                 ("predict_image", request_id),
+            )
+            row = cur.fetchone()
+
+    if row is None:
+        return None
+
+    job_id, status, payload_json = row
+    payload = payload_json if isinstance(payload_json, dict) else {}
+    return {
+        "job_id": str(job_id),
+        "status": str(status),
+        "payload_json": payload,
+    }
+
+
+def get_predict_batch_job(request_id: str) -> dict[str, Any] | None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, status, payload_json
+                FROM jobs
+                WHERE job_type = %s
+                  AND payload_json->>'request_id' = %s
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                ("predict_batch", request_id),
             )
             row = cur.fetchone()
 
@@ -196,5 +235,101 @@ def get_inference_result(request_id: str) -> dict[str, Any] | None:
         ),
         "confidence": None if confidence is None else float(confidence),
         "topk": topk_json if isinstance(topk_json, list) else [],
+        "created_at": created_at.isoformat() if created_at is not None else None,
+    }
+
+
+def create_inference_batch_result(
+    *,
+    job_id: str | int,
+    request_id: str,
+    input_mode: str,
+    input_reference: str,
+    predictions_uri: str,
+    summary_uri: str,
+    rows_total: int,
+    summary_json: dict[str, Any],
+) -> None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO inference_batch_results (
+                    job_id,
+                    request_id,
+                    input_mode,
+                    input_reference,
+                    predictions_uri,
+                    summary_uri,
+                    rows_total,
+                    summary_json
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (request_id) DO UPDATE
+                SET
+                    job_id = EXCLUDED.job_id,
+                    input_mode = EXCLUDED.input_mode,
+                    input_reference = EXCLUDED.input_reference,
+                    predictions_uri = EXCLUDED.predictions_uri,
+                    summary_uri = EXCLUDED.summary_uri,
+                    rows_total = EXCLUDED.rows_total,
+                    summary_json = EXCLUDED.summary_json
+                """,
+                (
+                    int(job_id),
+                    request_id,
+                    input_mode,
+                    input_reference,
+                    predictions_uri,
+                    summary_uri,
+                    rows_total,
+                    Json(summary_json),
+                ),
+            )
+        conn.commit()
+
+
+def get_inference_batch_result(request_id: str) -> dict[str, Any] | None:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    request_id,
+                    input_mode,
+                    input_reference,
+                    predictions_uri,
+                    summary_uri,
+                    rows_total,
+                    summary_json,
+                    created_at
+                FROM inference_batch_results
+                WHERE request_id = %s
+                """,
+                (request_id,),
+            )
+            row = cur.fetchone()
+
+    if row is None:
+        return None
+
+    (
+        request_id_value,
+        input_mode,
+        input_reference,
+        predictions_uri,
+        summary_uri,
+        rows_total,
+        summary_json,
+        created_at,
+    ) = row
+    return {
+        "request_id": str(request_id_value),
+        "input_mode": str(input_mode),
+        "input_reference": str(input_reference),
+        "predictions_uri": str(predictions_uri),
+        "summary_uri": str(summary_uri),
+        "rows_total": int(rows_total),
+        "summary": summary_json if isinstance(summary_json, dict) else {},
         "created_at": created_at.isoformat() if created_at is not None else None,
     }

@@ -22,6 +22,7 @@ from app.config import (
 from inference.classification import predict_classifier
 from inference.model_registry import load_classifier_model
 from imaging.transforms import prepare_grayscale_image, resample_filter, resize_image
+from orchestration.job_state import mark_job_finished, recover_orphaned_jobs, utc_now_iso
 from spark_jobs.config_utils import load_config
 from storage.minio_utils import get_minio_client
 
@@ -60,12 +61,13 @@ def claim_next_predict_image_job() -> ClaimedInferenceJob | None:
                     FOR UPDATE SKIP LOCKED
                 )
                 UPDATE jobs
-                SET status = %s
+                SET status = %s,
+                    payload_json = COALESCE(jobs.payload_json, '{}'::jsonb) || %s::jsonb
                 FROM next_job
                 WHERE jobs.id = next_job.id
                 RETURNING jobs.id, jobs.status, jobs.payload_json
                 """,
-                ("predict_image", "pending", "running"),
+                ("predict_image", "pending", "running", Json({"started_at": utc_now_iso()})),
             )
             row = cur.fetchone()
 
@@ -80,33 +82,15 @@ def claim_next_predict_image_job() -> ClaimedInferenceJob | None:
         "status": str(status),
         "payload_json": payload_json if isinstance(payload_json, dict) else {},
     }
-
-
 def mark_job_done(job_id: str) -> None:
     with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE jobs
-                SET status = %s
-                WHERE id = %s
-                """,
-                ("done", int(job_id)),
-            )
+        mark_job_finished(conn=conn, job_id=job_id, status="done")
         conn.commit()
 
 
 def mark_job_failed(job_id: str) -> None:
     with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE jobs
-                SET status = %s
-                WHERE id = %s
-                """,
-                ("failed", int(job_id)),
-            )
+        mark_job_finished(conn=conn, job_id=job_id, status="failed")
         conn.commit()
 
 
@@ -230,6 +214,20 @@ def preprocess_image_for_classifier(image_path: Path) -> np.ndarray:
 
 def run_worker() -> None:
     print("inference-worker ready", flush=True)
+    with get_connection() as conn:
+        recovered_count, _ = recover_orphaned_jobs(
+            conn=conn,
+            job_types=["predict_image"],
+        )
+        conn.commit()
+    if recovered_count:
+        print(
+            (
+                "inference-worker recovered "
+                f"{recovered_count} orphaned predict_image job(s)"
+            ),
+            flush=True,
+        )
 
     while True:
         job = claim_next_predict_image_job()

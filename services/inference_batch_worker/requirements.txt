@@ -1,0 +1,6 @@
+psycopg[binary]
+pyspark==3.5.5
+tensorflow==2.20.0
+PyYAML
+minio
+numpy==1.26.*

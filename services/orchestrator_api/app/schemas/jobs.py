@@ -20,6 +20,7 @@ class JobType(str, Enum):
     EXPORT_TRAINING_DATASET = "export_training_dataset"
     TRAIN_CLASSIFIER = "train_classifier"
     PREDICT_IMAGE = "predict_image"
+    PREDICT_BATCH = "predict_batch"
 
 
 
@@ -37,6 +38,9 @@ class Job(BaseModel):
     status: JobStatus
     message: str
     pipeline_job_id: str | None = None
+    created_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
 
 
 class PipelineJobSubmission(BaseModel):

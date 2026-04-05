@@ -8,7 +8,8 @@ do
   sleep 2
 done
 
-if mc ls --recursive local/datasets/raw 2>/dev/null | grep -q .; then
+RAW_OBJECTS="$(mc ls --recursive local/datasets/raw 2>/dev/null || true)"
+if [ -n "$RAW_OBJECTS" ]; then
   echo "MinIO raw dataset already present, skipping seed."
   exit 0
 fi

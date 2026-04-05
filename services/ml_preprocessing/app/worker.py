@@ -2,6 +2,7 @@ import time
 from typing import TypedDict
 
 import psycopg
+from psycopg.types.json import Json
 
 from app.config import (
     POLL_INTERVAL_SECONDS,
@@ -25,6 +26,7 @@ from spark_jobs.transform_job import run_transform
 from spark_jobs.spark_df_utils import build_spark_session
 
 from orchestration.artifact_repository import create_artifact
+from orchestration.job_state import mark_job_finished, mark_job_started, recover_orphaned_jobs, utc_now_iso
 
 
 PIPELINE_JOB_TYPES = (
@@ -66,12 +68,13 @@ def claim_next_pipeline_job() -> ClaimedPipelineJob | None:
                     FOR UPDATE SKIP LOCKED
                 )
                 UPDATE jobs
-                SET status = %s
+                SET status = %s,
+                    payload_json = COALESCE(jobs.payload_json, '{}'::jsonb) || %s::jsonb
                 FROM next_job
                 WHERE jobs.id = next_job.id
                 RETURNING jobs.id, jobs.job_type, jobs.status, jobs.payload_json
                 """,
-                PIPELINE_JOB_TYPES + ("pending", "running"),
+                PIPELINE_JOB_TYPES + ("pending", "running", Json({"started_at": utc_now_iso()})),
             )
             row = cur.fetchone()
 
@@ -93,50 +96,26 @@ def claim_next_pipeline_job() -> ClaimedPipelineJob | None:
         "status": str(status),
         "pipeline_job_id": pipeline_job_id,
     }
-
-
 def mark_job_done(job_id: str) -> None:
     with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE jobs
-                SET status = %s
-                WHERE id = %s
-                """,
-                ("done", int(job_id)),
-            )
-
+        mark_job_finished(conn=conn, job_id=job_id, status="done")
         conn.commit()
 
 
 def mark_job_failed(job_id: str) -> None:
     with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE jobs
-                SET status = %s
-                WHERE id = %s
-                """,
-                ("failed", int(job_id)),
-            )
-
+        mark_job_finished(conn=conn, job_id=job_id, status="failed")
         conn.commit()
 
 
 def mark_pipeline_job_running(pipeline_job_id: str) -> None:
     with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE jobs
-                SET status = %s
-                WHERE id = %s AND status = %s
-                """,
-                ("running", int(pipeline_job_id), "pending"),
-            )
-
+        mark_job_started(
+            conn=conn,
+            job_id=pipeline_job_id,
+            status="running",
+            where_status="pending",
+        )
         conn.commit()
 
 
@@ -213,10 +192,28 @@ def sync_pipeline_job_status(pipeline_job_id: str) -> None:
             cur.execute(
                 """
                 UPDATE jobs
-                SET status = %s
+                SET status = %s,
+                    payload_json = CASE
+                        WHEN %s = 'running' THEN
+                            COALESCE(payload_json, '{}'::jsonb)
+                            || CASE
+                                WHEN payload_json ? 'started_at' THEN '{}'::jsonb
+                                ELSE %s::jsonb
+                            END
+                        WHEN %s IN ('done', 'failed') THEN
+                            COALESCE(payload_json, '{}'::jsonb) || %s::jsonb
+                        ELSE COALESCE(payload_json, '{}'::jsonb)
+                    END
                 WHERE id = %s
                 """,
-                (new_status, int(pipeline_job_id)),
+                (
+                    new_status,
+                    new_status,
+                    Json({"started_at": utc_now_iso()}),
+                    new_status,
+                    Json({"finished_at": utc_now_iso()}),
+                    int(pipeline_job_id),
+                ),
             )
 
         conn.commit()
@@ -352,6 +349,22 @@ def run_export_training_dataset_job() -> dict:
 
 def run_worker() -> None:
     print("ml-preprocessing worker ready", flush=True)
+    with get_connection() as conn:
+        recovered_count, recovered_pipeline_ids = recover_orphaned_jobs(
+            conn=conn,
+            job_types=list(PIPELINE_JOB_TYPES),
+        )
+        conn.commit()
+    if recovered_count:
+        for pipeline_job_id in sorted(set(recovered_pipeline_ids), key=int):
+            sync_pipeline_job_status(pipeline_job_id)
+        print(
+            (
+                "ml-preprocessing recovered "
+                f"{recovered_count} orphaned pipeline unit job(s)"
+            ),
+            flush=True,
+        )
 
     while True:
         job = claim_next_pipeline_job()

@@ -165,17 +165,6 @@ Les configurations du runtime sont:
 - `conf/train.yaml`
 - `conf/spark_inference.yaml`
 
-## Développement local
-
-Le projet conserve un environnement conda pour:
-- développement local
-- vérifications Python
-- outils Spark/TensorFlow hors Docker
-
-Il sert surtout au développement et aux vérifications locales.
-
-Voir:
-- [docs/SETUP_CONDA.md](docs/SETUP_CONDA.md)
 
 ## Commandes utiles
 

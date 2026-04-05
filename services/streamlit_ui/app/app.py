@@ -1,6 +1,7 @@
 import os
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from io import BytesIO
 
 import pandas as pd
@@ -86,6 +87,41 @@ def fetch_prediction_status(request_id: str) -> dict:
     return response.json()
 
 
+def submit_predict_batch(
+    *,
+    input_mode: str,
+    manifest_uri: str | None = None,
+    bucket_name: str | None = None,
+    prefix: str | None = None,
+) -> dict:
+    payload: dict[str, object] = {"input_mode": input_mode}
+    if input_mode == "manifest":
+        payload["input"] = {
+            "manifest_uri": (manifest_uri or "").strip(),
+        }
+    elif input_mode == "raw_prefix":
+        payload["input"] = {
+            "bucket_name": (bucket_name or "").strip(),
+            "prefix": (prefix or "").strip().strip("/"),
+        }
+    else:
+        raise ValueError(f"Unsupported batch input mode: {input_mode}")
+
+    response = requests.post(
+        f"{API_URL}/inference/predict-batch",
+        json=payload,
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def fetch_batch_prediction_status(request_id: str) -> dict:
+    response = requests.get(f"{API_URL}/inference/batch/{request_id}", timeout=10)
+    response.raise_for_status()
+    return response.json()
+
+
 def load_jobs_into_state(*, show_feedback: bool = True) -> None:
     try:
         jobs = fetch_jobs()
@@ -95,10 +131,6 @@ def load_jobs_into_state(*, show_feedback: bool = True) -> None:
     except requests.RequestException as exc:
         st.error("Jobs refresh failed")
         st.code(str(exc))
-
-
-def jobs_by_types(jobs: list[dict], allowed_types: list[str]) -> list[dict]:
-    return [job for job in jobs if job["job_type"] in allowed_types]
 
 
 def build_pipeline_children_count(jobs: list[dict]) -> dict[str, int]:
@@ -120,6 +152,50 @@ def sort_jobs(jobs: list[dict]) -> list[dict]:
     )
 
 
+def _parse_iso_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    normalized = str(value).strip()
+    if not normalized:
+        return None
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def format_job_duration(job: dict) -> str:
+    created_at = _parse_iso_datetime(job.get("created_at"))
+    started_at = _parse_iso_datetime(job.get("started_at")) or created_at
+    finished_at = _parse_iso_datetime(job.get("finished_at"))
+
+    if started_at is None:
+        return "-"
+
+    status = str(job.get("status", "")).lower()
+    if status in {"done", "failed"}:
+        end_at = finished_at or started_at or created_at
+    else:
+        end_at = datetime.now(timezone.utc)
+
+    if end_at is None:
+        return "-"
+
+    duration_seconds = max(0, int((end_at - started_at).total_seconds()))
+
+    hours, remainder = divmod(duration_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+
+    if hours > 0:
+        return f"{hours:d}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
 def format_jobs_for_dataframe(
     jobs: list[dict],
     *,
@@ -133,6 +209,7 @@ def format_jobs_for_dataframe(
             "Job ID": job["job_id"],
             "Type": job["job_type"],
             "Status": STATUS_LABELS.get(job["status"], str(job["status"]).title()),
+            "Duration": format_job_duration(job),
             "Message": job["message"],
             "_status_key": job["status"],
         }
@@ -167,31 +244,6 @@ def style_jobs_dataframe(dataframe: pd.DataFrame):
 
     visible_dataframe = dataframe.drop(columns=["_status_key"], errors="ignore")
     return visible_dataframe.style.apply(style_status_column, axis=0)
-
-
-def render_job_table(
-    title: str,
-    jobs: list[dict],
-    empty_message: str,
-    *,
-    pipeline_children_count: dict[str, int],
-    include_pipeline_context: bool = False,
-) -> None:
-    st.markdown(f"**{title}**")
-    if not jobs:
-        st.info(empty_message)
-        return
-
-    dataframe = format_jobs_for_dataframe(
-        jobs,
-        pipeline_children_count=pipeline_children_count,
-        include_pipeline_context=include_pipeline_context,
-    )
-    st.dataframe(
-        style_jobs_dataframe(dataframe),
-        width="stretch",
-        hide_index=True,
-    )
 
 
 def paginate_jobs(
@@ -277,6 +329,54 @@ def render_prediction_result(prediction_status: dict | None) -> None:
 
     with st.expander("Technical details"):
         st.json(prediction_status)
+
+
+def render_batch_prediction_result(batch_status: dict | None) -> None:
+    if not batch_status:
+        st.info("No batch inference request submitted yet.")
+        return
+
+    request_id = batch_status.get("request_id") or "-"
+    status = batch_status.get("status") or "unknown"
+    input_mode = batch_status.get("input_mode") or "unknown"
+    input_reference = batch_status.get("input_reference") or "-"
+    result = batch_status.get("result") or {}
+
+    st.markdown("**Latest batch inference**")
+    st.caption(f"Request ID: `{request_id}`")
+    st.caption(f"Input mode: `{input_mode}`")
+    st.caption(f"Input reference: `{input_reference}`")
+
+    normalized_status = str(status).lower()
+    if normalized_status == "done":
+        st.success("Batch inference completed")
+    elif normalized_status == "failed":
+        st.error("Batch inference failed")
+    elif normalized_status in {"pending", "running"}:
+        st.info("Batch inference in progress")
+    else:
+        st.warning(f"Batch inference status: {normalized_status}")
+
+    if result:
+        metric_col1, metric_col2 = st.columns(2)
+        with metric_col1:
+            st.metric("Rows processed", result.get("rows_total", 0))
+        with metric_col2:
+            label_counts = (result.get("summary") or {}).get("predicted_label_counts", {})
+            st.metric("Predicted labels", len(label_counts))
+
+        summary = result.get("summary") or {}
+        label_counts = summary.get("predicted_label_counts") or {}
+        if label_counts:
+            label_rows = [
+                {"Label": label, "Count": count}
+                for label, count in label_counts.items()
+            ]
+            st.markdown("**Predicted label counts**")
+            st.dataframe(pd.DataFrame(label_rows), width="stretch", hide_index=True)
+
+    with st.expander("Technical details"):
+        st.json(batch_status)
 
 
 def render_system_section(*, include_job_refresh: bool) -> None:
@@ -384,6 +484,94 @@ def render_jobs_screen() -> None:
 
     st.divider()
 
+    st.subheader("Batch Inference")
+    st.caption("Technical batch inference from a manifest or a raw image prefix stored in MinIO.")
+
+    selected_batch_mode = st.selectbox(
+        "Input mode",
+        options=["manifest", "raw_prefix"],
+        index=0
+        if st.session_state.get("latest_batch_input_mode", "manifest") == "manifest"
+        else 1,
+        key="batch_input_mode",
+    )
+
+    manifest_uri = ""
+    raw_prefix_bucket = ""
+    raw_prefix_path = ""
+
+    if selected_batch_mode == "manifest":
+        manifest_uri = st.text_input(
+            "Input manifest URI",
+            value=st.session_state.get(
+                "latest_batch_manifest_uri",
+                "s3://datasets/silver-manifests/current/manifest_silver.parquet",
+            ),
+            key="batch_manifest_uri",
+        )
+    else:
+        raw_prefix_col1, raw_prefix_col2 = st.columns(2)
+        with raw_prefix_col1:
+            raw_prefix_bucket = st.text_input(
+                "Bucket name",
+                value=st.session_state.get("latest_batch_raw_bucket_name", "datasets"),
+                key="batch_raw_bucket_name",
+            )
+        with raw_prefix_col2:
+            raw_prefix_path = st.text_input(
+                "Raw prefix",
+                value=st.session_state.get("latest_batch_raw_prefix", "raw"),
+                key="batch_raw_prefix",
+            )
+
+    if st.button("Run batch inference", width="stretch"):
+        if selected_batch_mode == "manifest" and not manifest_uri.strip():
+            st.warning("Enter a manifest URI before starting batch inference.")
+        elif selected_batch_mode == "raw_prefix" and (
+            not raw_prefix_bucket.strip() or not raw_prefix_path.strip()
+        ):
+            st.warning("Enter a bucket and a raw prefix before starting batch inference.")
+        else:
+            try:
+                if selected_batch_mode == "manifest":
+                    submission = submit_predict_batch(
+                        input_mode="manifest",
+                        manifest_uri=manifest_uri.strip(),
+                    )
+                    st.session_state["latest_batch_manifest_uri"] = manifest_uri.strip()
+                else:
+                    submission = submit_predict_batch(
+                        input_mode="raw_prefix",
+                        bucket_name=raw_prefix_bucket.strip(),
+                        prefix=raw_prefix_path.strip(),
+                    )
+                    st.session_state["latest_batch_raw_bucket_name"] = raw_prefix_bucket.strip()
+                    st.session_state["latest_batch_raw_prefix"] = raw_prefix_path.strip().strip("/")
+
+                st.session_state["latest_batch_input_mode"] = selected_batch_mode
+                st.session_state["latest_batch_request_id"] = submission["request_id"]
+                st.session_state["latest_batch_status"] = submission
+                st.success("Batch inference job created")
+            except requests.RequestException as exc:
+                st.error("Batch inference job creation failed")
+                st.code(str(exc))
+
+    latest_batch_request_id = st.session_state.get("latest_batch_request_id")
+    if latest_batch_request_id:
+        try:
+            batch_status = fetch_batch_prediction_status(latest_batch_request_id)
+            st.session_state["latest_batch_status"] = batch_status
+        except requests.RequestException as exc:
+            st.error("Batch inference status refresh failed")
+            st.code(str(exc))
+            batch_status = st.session_state.get("latest_batch_status")
+
+        render_batch_prediction_result(batch_status)
+    else:
+        st.info("No batch inference request submitted yet.")
+
+    st.divider()
+
     st.subheader("Job Monitor")
 
     monitor_controls_col1, monitor_controls_col2 = st.columns([1, 1])
@@ -405,30 +593,11 @@ def render_jobs_screen() -> None:
     status_counts = Counter(job["status"] for job in jobs)
 
     metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
-    metric_col1.metric("Total jobs", len(jobs))
+    metric_col1.metric("Recorded jobs", len(jobs))
     metric_col2.metric("Running", status_counts.get("running", 0))
     metric_col3.metric("Pending", status_counts.get("pending", 0))
     metric_col4.metric("Failed", status_counts.get("failed", 0))
     metric_col5.metric("Done", status_counts.get("done", 0))
-
-    monitor_col1, monitor_col2 = st.columns(2)
-
-    with monitor_col1:
-        render_job_table(
-            "Pipeline Job History",
-            jobs_by_types(jobs, PIPELINE_JOB_TYPES),
-            "No pipeline jobs have been created yet.",
-            pipeline_children_count=pipeline_children_count,
-        )
-
-    with monitor_col2:
-        render_job_table(
-            "Unit Job History",
-            jobs_by_types(jobs, UNIT_JOB_TYPES),
-            "No unit jobs have been created yet.",
-            pipeline_children_count=pipeline_children_count,
-            include_pipeline_context=True,
-        )
 
     st.markdown("**Latest activity**")
     if jobs:
@@ -576,6 +745,26 @@ if "latest_prediction_image_bytes" not in st.session_state:
 
 if "latest_prediction_image_name" not in st.session_state:
     st.session_state["latest_prediction_image_name"] = None
+
+if "latest_batch_request_id" not in st.session_state:
+    st.session_state["latest_batch_request_id"] = None
+
+if "latest_batch_status" not in st.session_state:
+    st.session_state["latest_batch_status"] = None
+
+if "latest_batch_manifest_uri" not in st.session_state:
+    st.session_state["latest_batch_manifest_uri"] = (
+        "s3://datasets/silver-manifests/current/manifest_silver.parquet"
+    )
+
+if "latest_batch_input_mode" not in st.session_state:
+    st.session_state["latest_batch_input_mode"] = "manifest"
+
+if "latest_batch_raw_bucket_name" not in st.session_state:
+    st.session_state["latest_batch_raw_bucket_name"] = "datasets"
+
+if "latest_batch_raw_prefix" not in st.session_state:
+    st.session_state["latest_batch_raw_prefix"] = "raw"
 
 with st.sidebar:
     st.title("Navigation")

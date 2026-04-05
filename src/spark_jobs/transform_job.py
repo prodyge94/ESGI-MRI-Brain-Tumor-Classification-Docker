@@ -311,6 +311,38 @@ def _build_transform_df(
     if base_df.count() != base_manifest_df.count():
         raise ValueError("Some raw images could not be reloaded from storage.")
 
+    return build_transformed_df_from_raw_bytes_df(spark, base_df, settings)
+
+
+def build_transformed_df_from_raw_bytes_df(
+    spark: SparkSession,
+    source_df: DataFrame,
+    settings: dict[str, Any],
+) -> DataFrame:
+    required_columns = {
+        "image_id",
+        "raw_path",
+        "pathology",
+        "label_idx",
+        "modality",
+        "file_size",
+        "raw_bytes",
+    }
+    missing = sorted(required_columns - set(source_df.columns))
+    if missing:
+        raise ValueError(
+            "Transform source is missing required columns: " + ", ".join(missing)
+        )
+
+    base_df = source_df.select(
+        "image_id",
+        "raw_path",
+        "pathology",
+        "label_idx",
+        "modality",
+        "file_size",
+        "raw_bytes",
+    )
     transformed_rdd = base_df.rdd.mapPartitions(
         lambda rows: _transform_partition(rows, settings)
     )

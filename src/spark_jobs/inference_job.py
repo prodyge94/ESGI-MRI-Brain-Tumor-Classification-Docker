@@ -93,6 +93,34 @@ def _get_autoencoder_threshold_cached(threshold_path: str) -> dict[str, Any]:
     return threshold_info
 
 
+def _resolve_image_size(
+    row: Row,
+    *,
+    input_columns: set[str],
+    threshold_info: dict[str, Any] | None,
+    classifier: Any,
+) -> tuple[int, int]:
+    if "new_height" in input_columns and "new_width" in input_columns:
+        row_height = row["new_height"]
+        row_width = row["new_width"]
+        if row_height is not None and row_width is not None:
+            return int(row_height), int(row_width)
+
+    if threshold_info is not None:
+        return int(threshold_info["image_height"]), int(threshold_info["image_width"])
+
+    input_shape = getattr(classifier, "input_shape", None)
+    if (
+        isinstance(input_shape, (list, tuple))
+        and len(input_shape) >= 3
+        and input_shape[1] is not None
+        and input_shape[2] is not None
+    ):
+        return int(input_shape[1]), int(input_shape[2])
+
+    return 96, 96
+
+
 def _predict_partition(
     rows: Iterable[Row],
     settings: dict[str, Any],
@@ -114,10 +142,13 @@ def _predict_partition(
             settings["models"]["autoencoder_threshold_path"]
         )
 
-    image_height = int(threshold_info["image_height"]) if threshold_info else 224
-    image_width = int(threshold_info["image_width"]) if threshold_info else 224
-
     for row in rows:
+        image_height, image_width = _resolve_image_size(
+            row,
+            input_columns=settings["input_columns"],
+            threshold_info=threshold_info,
+            classifier=classifier,
+        )
         image_array = decode_processed_bytes(
             image_bytes=bytes(row["processed_bytes"]),
             image_height=image_height,
