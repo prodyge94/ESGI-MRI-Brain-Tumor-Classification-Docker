@@ -64,12 +64,17 @@ def fetch_jobs() -> list[dict]:
     return response.json()
 
 
-def submit_predict_image(uploaded_file) -> dict:
+def submit_predict_image_bytes(
+    *,
+    file_name: str,
+    file_bytes: bytes,
+    content_type: str | None = None,
+) -> dict:
     files = {
         "file": (
-            uploaded_file.name,
-            uploaded_file.getvalue(),
-            uploaded_file.type or "application/octet-stream",
+            file_name,
+            file_bytes,
+            content_type or "application/octet-stream",
         )
     }
     response = requests.post(
@@ -79,6 +84,14 @@ def submit_predict_image(uploaded_file) -> dict:
     )
     response.raise_for_status()
     return response.json()
+
+
+def submit_predict_image(uploaded_file) -> dict:
+    return submit_predict_image_bytes(
+        file_name=uploaded_file.name,
+        file_bytes=uploaded_file.getvalue(),
+        content_type=uploaded_file.type,
+    )
 
 
 def fetch_prediction_status(request_id: str) -> dict:
@@ -415,6 +428,85 @@ def render_system_section(*, include_job_refresh: bool) -> None:
     st.divider()
 
 
+def render_job_monitor(*, auto_refresh_enabled: bool) -> None:
+    st.subheader("Job Monitor")
+
+    if auto_refresh_enabled:
+        load_jobs_into_state(show_feedback=False)
+
+    jobs = st.session_state.get("jobs", [])
+    pipeline_children_count = build_pipeline_children_count(jobs)
+    status_counts = Counter(job["status"] for job in jobs)
+
+    metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
+    metric_col1.metric("Recorded jobs", len(jobs))
+    metric_col2.metric("Running", status_counts.get("running", 0))
+    metric_col3.metric("Pending", status_counts.get("pending", 0))
+    metric_col4.metric("Failed", status_counts.get("failed", 0))
+    metric_col5.metric("Done", status_counts.get("done", 0))
+
+    st.markdown("**Latest activity**")
+    if jobs:
+        all_jobs_sorted = sorted(jobs, key=lambda job: int(job["job_id"]), reverse=True)
+
+        history_controls_col1, history_controls_col2, history_controls_col3 = st.columns(
+            [1, 1, 2]
+        )
+
+        with history_controls_col1:
+            page_size = st.selectbox(
+                "Jobs per page",
+                options=[10, 15, 20, 30],
+                index=0,
+            )
+
+        paginated_jobs, safe_page, total_pages = paginate_jobs(
+            all_jobs_sorted,
+            st.session_state["job_history_page"],
+            page_size,
+        )
+        st.session_state["job_history_page"] = safe_page
+
+        with history_controls_col2:
+            st.markdown(
+                f"<div style='padding-top: 2rem;'>Page {safe_page} / {total_pages}</div>",
+                unsafe_allow_html=True,
+            )
+
+        with history_controls_col3:
+            nav_col1, nav_col2 = st.columns(2)
+            with nav_col1:
+                if st.button(
+                    "Previous page",
+                    width="stretch",
+                    disabled=st.session_state["job_history_page"] <= 1,
+                ):
+                    st.session_state["job_history_page"] -= 1
+                    st.rerun()
+            with nav_col2:
+                if st.button(
+                    "Next page",
+                    width="stretch",
+                    disabled=st.session_state["job_history_page"] >= total_pages,
+                ):
+                    st.session_state["job_history_page"] += 1
+                    st.rerun()
+
+        latest_dataframe = format_jobs_for_dataframe(
+            paginated_jobs,
+            pipeline_children_count=pipeline_children_count,
+            include_pipeline_context=True,
+        )
+        st.dataframe(
+            style_jobs_dataframe(latest_dataframe),
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        st.info("No jobs available yet.")
+
+    st.divider()
+
 def render_jobs_screen() -> None:
     st.title("MRI Jobs Orchestration")
     render_system_section(include_job_refresh=True)
@@ -581,8 +673,6 @@ def render_jobs_screen() -> None:
 
     st.divider()
 
-    st.subheader("Job Monitor")
-
     monitor_controls_col1, monitor_controls_col2 = st.columns([1, 1])
 
     with monitor_controls_col1:
@@ -594,85 +684,18 @@ def render_jobs_screen() -> None:
     with monitor_controls_col2:
         st.caption("Refresh interval: 3 seconds")
 
-    if auto_refresh_enabled:
-        load_jobs_into_state(show_feedback=False)
+    fragment_api = getattr(st, "fragment", None)
+    if auto_refresh_enabled and fragment_api is not None:
+        @fragment_api(run_every=3)
+        def _jobs_monitor_fragment() -> None:
+            render_job_monitor(auto_refresh_enabled=True)
 
-    jobs = st.session_state.get("jobs", [])
-    pipeline_children_count = build_pipeline_children_count(jobs)
-    status_counts = Counter(job["status"] for job in jobs)
-
-    metric_col1, metric_col2, metric_col3, metric_col4, metric_col5 = st.columns(5)
-    metric_col1.metric("Recorded jobs", len(jobs))
-    metric_col2.metric("Running", status_counts.get("running", 0))
-    metric_col3.metric("Pending", status_counts.get("pending", 0))
-    metric_col4.metric("Failed", status_counts.get("failed", 0))
-    metric_col5.metric("Done", status_counts.get("done", 0))
-
-    st.markdown("**Latest activity**")
-    if jobs:
-        all_jobs_sorted = sorted(jobs, key=lambda job: int(job["job_id"]), reverse=True)
-
-        history_controls_col1, history_controls_col2, history_controls_col3 = st.columns(
-            [1, 1, 2]
-        )
-
-        with history_controls_col1:
-            page_size = st.selectbox(
-                "Jobs per page",
-                options=[10, 15, 20, 30],
-                index=0,
-            )
-
-        paginated_jobs, safe_page, total_pages = paginate_jobs(
-            all_jobs_sorted,
-            st.session_state["job_history_page"],
-            page_size,
-        )
-        st.session_state["job_history_page"] = safe_page
-
-        with history_controls_col2:
-            st.markdown(
-                f"<div style='padding-top: 2rem;'>Page {safe_page} / {total_pages}</div>",
-                unsafe_allow_html=True,
-            )
-
-        with history_controls_col3:
-            nav_col1, nav_col2 = st.columns(2)
-            with nav_col1:
-                if st.button(
-                    "Previous page",
-                    width="stretch",
-                    disabled=st.session_state["job_history_page"] <= 1,
-                ):
-                    st.session_state["job_history_page"] -= 1
-                    st.rerun()
-            with nav_col2:
-                if st.button(
-                    "Next page",
-                    width="stretch",
-                    disabled=st.session_state["job_history_page"] >= total_pages,
-                ):
-                    st.session_state["job_history_page"] += 1
-                    st.rerun()
-
-        latest_dataframe = format_jobs_for_dataframe(
-            paginated_jobs,
-            pipeline_children_count=pipeline_children_count,
-            include_pipeline_context=True,
-        )
-        st.dataframe(
-            style_jobs_dataframe(latest_dataframe),
-            width="stretch",
-            hide_index=True,
-        )
+        _jobs_monitor_fragment()
     else:
-        st.info("No jobs available yet.")
-
-    st.divider()
-
-    if auto_refresh_enabled:
-        time.sleep(3)
-        st.rerun()
+        render_job_monitor(auto_refresh_enabled=auto_refresh_enabled)
+        if auto_refresh_enabled:
+            time.sleep(3)
+            st.rerun()
 
 
 def render_prediction_screen() -> None:
@@ -699,14 +722,29 @@ def render_prediction_screen() -> None:
                 uploaded_prediction_file.seek(0)
             except Exception:
                 st.info(f"Selected file: `{uploaded_prediction_file.name}`")
+        else:
+            latest_image_bytes = st.session_state.get("latest_prediction_image_bytes")
+            latest_image_name = st.session_state.get("latest_prediction_image_name")
+            if latest_image_bytes:
+                try:
+                    latest_image = Image.open(BytesIO(latest_image_bytes))
+                    st.image(
+                        latest_image,
+                        caption=latest_image_name or "Last prediction image",
+                        width=320,
+                    )
+                except Exception:
+                    if latest_image_name:
+                        st.info(f"Last prediction image: `{latest_image_name}`")
 
         if st.button("Run image prediction", width="stretch"):
-            if uploaded_prediction_file is None:
-                st.warning("Select an image before starting a prediction.")
-            else:
+            if uploaded_prediction_file is not None:
                 try:
                     st.session_state["latest_prediction_image_bytes"] = uploaded_prediction_file.getvalue()
                     st.session_state["latest_prediction_image_name"] = uploaded_prediction_file.name
+                    st.session_state["latest_prediction_image_type"] = (
+                        uploaded_prediction_file.type or "application/octet-stream"
+                    )
                     submission = submit_predict_image(uploaded_prediction_file)
                     st.session_state["latest_prediction_request_id"] = submission["request_id"]
                     st.session_state["latest_prediction_status"] = submission
@@ -714,6 +752,29 @@ def render_prediction_screen() -> None:
                 except requests.RequestException as exc:
                     st.error("Prediction job creation failed")
                     st.code(str(exc))
+            else:
+                latest_image_bytes = st.session_state.get("latest_prediction_image_bytes")
+                latest_image_name = st.session_state.get("latest_prediction_image_name")
+                latest_image_type = st.session_state.get("latest_prediction_image_type")
+                if not latest_image_bytes or not latest_image_name:
+                    st.warning("Select an image before starting a prediction.")
+                else:
+                    try:
+                        submission = submit_predict_image_bytes(
+                            file_name=str(latest_image_name),
+                            file_bytes=bytes(latest_image_bytes),
+                            content_type=(
+                                str(latest_image_type)
+                                if latest_image_type is not None
+                                else None
+                            ),
+                        )
+                        st.session_state["latest_prediction_request_id"] = submission["request_id"]
+                        st.session_state["latest_prediction_status"] = submission
+                        st.success("Prediction job created")
+                    except requests.RequestException as exc:
+                        st.error("Prediction job creation failed")
+                        st.code(str(exc))
 
     with prediction_col2:
         request_id = st.session_state.get("latest_prediction_request_id")
@@ -754,6 +815,9 @@ if "latest_prediction_image_bytes" not in st.session_state:
 
 if "latest_prediction_image_name" not in st.session_state:
     st.session_state["latest_prediction_image_name"] = None
+
+if "latest_prediction_image_type" not in st.session_state:
+    st.session_state["latest_prediction_image_type"] = None
 
 if "latest_batch_request_id" not in st.session_state:
     st.session_state["latest_batch_request_id"] = None
