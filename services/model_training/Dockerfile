@@ -9,7 +9,6 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY services/model_training/app /app/app
 COPY src /app/src
-COPY conf /app/conf
 
 ENTRYPOINT ["python", "-m"]
 CMD ["app.main"]

@@ -1,7 +1,7 @@
 input_dataset_path: /tmp/training_dataset_current
 seed: 42
 
-image_size: [128, 128]
+image_size: [96, 96]
 batch_size: 8
 epochs: 2
 learning_rate: 0.001

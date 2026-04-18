@@ -137,6 +137,5 @@ Bootstrap complete.
 Next steps:
   1) conda activate ${env_name}
   2) python scripts/doctor.py
-  3) chmod +x scripts/run_pipeline.sh
-  4) scripts/run_pipeline.sh
+  3) Launch the project with Docker Compose for the supported runtime flow
 EOF

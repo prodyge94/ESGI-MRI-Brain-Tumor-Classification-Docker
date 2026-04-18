@@ -6,7 +6,6 @@ from app.services.job_service import (
     create_export_training_dataset_job,
     create_preprocess_job,
     create_split_job,
-    create_test_job,
     create_train_classifier_job,
     create_transform_job,
     list_all_jobs,
@@ -16,11 +15,6 @@ from app.services.job_service import (
 
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
-
-
-@router.post("/test", response_model=Job)
-def create_test_job_route() -> Job:
-    return create_test_job()
 
 
 @router.post("/ml-preprocessing", response_model=PipelineJobSubmission)

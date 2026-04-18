@@ -11,7 +11,6 @@ class JobStatus(str, Enum):
 
 
 class JobType(str, Enum):
-    TEST = "test"
     ML_PREPROCESSING = "ml_preprocessing"
     MODEL_TRAINING = "model_training"
     PREPROCESS = "preprocess"

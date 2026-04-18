@@ -1,7 +1,9 @@
 
 services:
+
+
   postgres:
-    image: postgres:17
+    image: postgres:17.9
     container_name: mri-postgres 
     env_file:
       - infra/env/postgres.env
@@ -16,12 +18,12 @@ services:
       timeout: 5s 
       retries: 5
 
+
   minio:
-    image: minio/minio:latest 
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: mri-minio
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+    env_file:
+      - infra/env/minio.env
     command: server /data --console-address ":9001"
     ports:
       - "9000:9000"
@@ -29,36 +31,35 @@ services:
     volumes:
       - mri_minio_data:/data
 
+
   minio-init:
-    image: minio/mc:latest 
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
     container_name: mri-minio-init
+    env_file:
+      - infra/env/minio.env
     depends_on:
       minio:
         condition: service_started
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
     volumes:
       - ./infra/docker/minio/init/create-buckets.sh:/create-buckets.sh:ro
     entrypoint: ["/bin/sh", "/create-buckets.sh"]
     restart: "no"
 
+
   minio-data-seeder:
-    image: minio/mc:latest
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
     container_name: mri-minio-data-seeder
+    env_file:
+      - infra/env/minio.env
     depends_on:
       minio-init:
         condition: service_completed_successfully
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
     volumes:
       - ./infra/docker/minio/init/seed-raw-data.sh:/seed-raw-data.sh:ro
       - ./data/raw:/seed-data/raw:ro
     entrypoint: ["/bin/sh", "/seed-raw-data.sh"]
     restart: "no"
       
-
 
   orchestrator-api:
     build:
@@ -69,18 +70,23 @@ services:
       - infra/env/api.env
     ports:
       - "8000:8000"
-   
     depends_on:
       postgres:
         condition: service_healthy 
       minio-init:
         condition: service_completed_successfully
+      minio-data-seeder:
+        condition: service_completed_successfully
     restart: unless-stopped 
+
 
   ml-preprocessing:
     build:
       context: .
       dockerfile: services/ml_preprocessing/Dockerfile
+      args:
+        HADOOP_AWS_VERSION: "3.3.4"
+        AWS_SDK_BUNDLE_VERSION: "1.12.262"
     container_name: mri-ml-preprocessing
     env_file:
       - infra/env/preprocessing.env
@@ -89,7 +95,10 @@ services:
         condition: service_healthy
       minio-data-seeder:
         condition: service_completed_successfully
+    volumes:
+      - ./conf:/app/conf:ro
     restart: unless-stopped 
+
 
   model-training:
     build:
@@ -103,7 +112,10 @@ services:
         condition: service_healthy
       minio-data-seeder:
         condition: service_completed_successfully
+    volumes:
+      - ./conf:/app/conf:ro
     restart: unless-stopped
+
 
   inference-worker:
     build:
@@ -117,12 +129,18 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+    volumes:
+      - ./conf:/app/conf:ro
     restart: unless-stopped
+
 
   inference-batch-worker:
     build:
       context: .
       dockerfile: services/inference_batch_worker/Dockerfile
+      args:
+        HADOOP_AWS_VERSION: "3.3.4"
+        AWS_SDK_BUNDLE_VERSION: "1.12.262"
     container_name: mri-inference-batch-worker
     env_file:
       - infra/env/inference_batch.env
@@ -131,6 +149,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+    volumes:
+      - ./conf:/app/conf:ro
     restart: unless-stopped
 
 

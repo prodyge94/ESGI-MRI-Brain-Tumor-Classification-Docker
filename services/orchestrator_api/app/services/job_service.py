@@ -31,10 +31,6 @@ def _create_pipeline_child_job(
     return create_job(job)
 
 
-def create_test_job() -> Job:
-    return _create_pending_job(JobType.TEST, "Test job created successfully")
-
-
 def create_ml_preprocessing_job() -> Job:
     return _create_pending_job(
         JobType.ML_PREPROCESSING,

@@ -19,7 +19,6 @@ UNIT_JOB_TYPES = [
     "split",
     "export_training_dataset",
     "train_classifier",
-    "test",
 ]
 
 STATUS_ORDER = {
@@ -574,13 +573,6 @@ def render_jobs_screen() -> None:
                 "/jobs/train-classifier",
                 "Train classifier job created",
                 "Train classifier job creation failed",
-            )
-
-        if st.button("Run test job", width="stretch"):
-            post_job(
-                "/jobs/test",
-                "Test job created",
-                "Test job creation failed",
             )
 
     st.divider()
