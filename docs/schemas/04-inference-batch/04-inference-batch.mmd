@@ -1,0 +1,39 @@
+sequenceDiagram
+    autonumber
+
+    actor User as Utilisateur
+    participant UI as Streamlit UI
+    participant API as Orchestrator API
+    participant S3 as MinIO
+    participant DB as PostgreSQL
+    participant Worker as Inference Batch Worker
+
+    User->>UI: Configure un batch<br/>(manifest ou raw_prefix)
+    UI->>API: POST /predict-batch
+    API->>DB: Crée un job predict_batch
+    API-->>UI: Retourne l'id du job
+
+    loop Polling worker
+        Worker->>DB: Cherche un job pending
+        DB-->>Worker: Retourne un job predict_batch
+        Worker->>DB: Passe le job en running
+    end
+
+    alt Mode manifest
+        Worker->>S3: Lit le manifest d'entrée
+    else Mode raw_prefix
+        Worker->>S3: Liste les images du préfixe raw
+    end
+
+    Worker->>S3: Charge le modèle courant
+    Worker->>Worker: Préparation + prédictions batch
+    Worker->>S3: Écrit predictions.parquet
+    Worker->>S3: Écrit summary.json
+    Worker->>DB: Stocke inference_batch_results
+    Worker->>DB: Passe le job en done
+
+    UI->>API: GET /jobs/{id}
+    API->>DB: Lit le statut + le résumé
+    DB-->>API: Retourne le résultat
+    API-->>UI: Statut done + résumé batch
+    UI-->>User: Affiche le résumé et les artefacts

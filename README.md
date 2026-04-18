@@ -17,6 +17,7 @@ Le projet utilise:
   - préparation de données
   - entraînement du modèle
   - inférence image par image
+  - inférence batch
 - `Streamlit` pour l'interface
 
 Le projet lit un dossier local au démarrage:
@@ -32,6 +33,7 @@ Services Docker principaux:
 - `ml-preprocessing`
 - `model-training`
 - `inference-worker`
+- `inference-batch-worker`
 - `postgres`
 - `minio`
 - `minio-init`
@@ -40,6 +42,32 @@ Services Docker principaux:
 Volumes Docker nommés:
 - `mri_postgres_data`
 - `mri_minio_data`
+
+## Schémas
+
+### 1. Architecture globale
+
+- [01-architecture-globale-slide.mmd](docs/schemas/01-architecture-globale/01-architecture-globale-slide.mmd)
+
+![Architecture globale](docs/schemas/01-architecture-globale/01-architecture-globale-readme.png)
+
+### 2. Pipeline de préparation et d'entraînement
+
+- [02-pipeline-training.dsl](docs/schemas/02-pipeline-training/02-pipeline-training.dsl)
+
+![Pipeline training](docs/schemas/02-pipeline-training/02-pipeline-training-readme.png)
+
+### 3. Inférence image unique
+
+- [03-inference-image-unique.mmd](docs/schemas/03-inference-image-unique/03-inference-image-unique.mmd)
+
+![Inférence image unique](docs/schemas/03-inference-image-unique/03-inference-image-unique-readme.png)
+
+### 4. Inférence batch
+
+- [04-inference-batch.mmd](docs/schemas/04-inference-batch/04-inference-batch.mmd)
+
+![Inférence batch](docs/schemas/04-inference-batch/04-inference-batch-readme.png)
 
 ## Démarrage rapide
 
@@ -80,6 +108,7 @@ Au démarrage:
   - `jobs`
   - `artifacts`
   - `inference_results`
+  - `inference_batch_results`
 
 ## Pipeline de préparation et d'entraînement
 
@@ -117,6 +146,7 @@ Dans PostgreSQL:
 - jobs et statuts
 - références d'artefacts
 - résultats d'inférence légers
+- résultats d'inférence batch
 
 ## Interface Streamlit
 
@@ -127,6 +157,7 @@ L'interface comporte deux écrans:
 Vue technique pour:
 - lancer les pipelines
 - lancer les jobs unitaires
+- lancer l'inférence batch
 - suivre les statuts
 - consulter l'historique
 
@@ -155,6 +186,28 @@ Endpoints:
 - `POST /inference/predict-image`
 - `GET /inference/{request_id}`
 
+### Mode batch
+
+Le mode batch fonctionne selon deux entrées possibles:
+- `manifest`
+- `raw_prefix`
+
+Le flux batch suit ce principe:
+
+1. une requête `predict_batch` est soumise via l'API ou l'écran `Jobs`
+2. un job est créé dans PostgreSQL
+3. `inference-batch-worker` traite la demande
+4. les prédictions sont écrites dans MinIO sous `datasets/inference-batches/...`
+5. un résumé est enregistré dans `inference_batch_results`
+
+Sorties batch:
+- `predictions.parquet`
+- `summary.json`
+
+Endpoints:
+- `POST /inference/predict-batch`
+- `GET /inference/batch/{request_id}`
+
 ## Configurations importantes
 
 Les configurations du runtime sont:
@@ -164,13 +217,3 @@ Les configurations du runtime sont:
 - `conf/spark_training_dataset.yaml`
 - `conf/train.yaml`
 - `conf/spark_inference.yaml`
-
-
-## Commandes utiles
-
-### Redémarrage complet
-
-```bash
-docker compose down -v
-docker compose up --build
-```

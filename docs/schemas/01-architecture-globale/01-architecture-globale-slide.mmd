@@ -1,0 +1,57 @@
+flowchart LR
+
+    user([Utilisateur])
+
+    subgraph interface["Interface"]
+        direction TB
+        streamlit["Streamlit UI<br/>Jobs + Prediction"]
+    end
+
+    subgraph orchestration["Orchestration"]
+        direction LR
+        api["Orchestrator API<br/>FastAPI"]
+        preprocess["ML Preprocessing<br/>Worker"]
+        training["Model Training<br/>Worker"]
+        single["Inference<br/>Worker"]
+        batch["Inference Batch<br/>Worker"]
+    end
+
+    preprocess ~~~ training
+    training ~~~ single
+    single ~~~ batch
+
+    postgres[("PostgreSQL<br/>Jobs + metadata")]
+    minio[("MinIO<br/>Data + artefacts")]
+    seeder["MinIO Data Seeder<br/>Seed raw data"]
+
+    user -->|"utilise"| streamlit
+    streamlit -->|"jobs + monitoring"| api
+
+    api -->|"jobs"| postgres
+    api -->|"image uploads"| minio
+
+    preprocess -->|"poll jobs"| postgres
+    preprocess -->|"raw data / manifests / datasets"| minio
+
+    training -->|"poll jobs"| postgres
+    training -->|"dataset / model"| minio
+
+    single -->|"poll jobs + inference_results"| postgres
+    single -->|"image / model"| minio
+
+    batch -->|"poll jobs"| postgres
+    batch -->|"batch inputs / outputs"| minio
+
+    seeder -->|"seed raw data"| minio
+
+    classDef user fill:#dbeafe,stroke:#3b82f6,color:#111827;
+    classDef app fill:#f8fafc,stroke:#3b82f6,color:#111827,rx:12,ry:12;
+    classDef storePg fill:#ede9fe,stroke:#8b5cf6,color:#111827;
+    classDef storeMinio fill:#dcfce7,stroke:#22c55e,color:#111827;
+    classDef utility fill:#fef3c7,stroke:#f59e0b,color:#111827;
+
+    class user user;
+    class streamlit,api,preprocess,training,single,batch app;
+    class postgres storePg;
+    class minio storeMinio;
+    class seeder utility;

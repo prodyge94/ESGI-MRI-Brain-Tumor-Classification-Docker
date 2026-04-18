@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+
+    actor User as Utilisateur
+    participant UI as Streamlit UI
+    participant API as Orchestrator API
+    participant S3 as MinIO
+    participant DB as PostgreSQL
+    participant Worker as Inference Worker
+
+    User->>UI: Upload d'une image IRM
+    UI->>API: POST /predict-image
+    API->>S3: Stocke l'image uploadée
+    API->>DB: Crée un job predict_image
+    API-->>UI: Retourne l'id du job
+
+    loop Polling worker
+        Worker->>DB: Cherche un job pending
+        DB-->>Worker: Retourne un job predict_image
+        Worker->>DB: Passe le job en running
+    end
+
+    Worker->>S3: Lit l'image uploadée
+    Worker->>S3: Charge le modèle courant
+    Worker->>Worker: Prétraitement + prédiction
+    Worker->>DB: Stocke inference_results
+    Worker->>DB: Passe le job en done
+
+    UI->>API: GET /jobs/{id}
+    API->>DB: Lit le statut + le résultat
+    DB-->>API: Retourne le résultat
+    API-->>UI: Statut done + classe prédite
+    UI-->>User: Affiche la prédiction
